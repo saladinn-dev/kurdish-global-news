@@ -58,13 +58,14 @@ class TestModelChainConfigDefaults:
     def test_default_ranking_and_translation_chains_and_env_loader(self):
         expected_chain = [
             "gemini-3.1-flash-lite",
-            "gemini-2.5-flash-lite",
             "gemini-3.5-flash-lite",
             "gemma-4-31b-it",
             "gemma-4-26b-a4b-it",
         ]
         assert config.GEMINI_RANKING_MODELS == expected_chain
         assert config.GEMINI_TRANSLATION_MODELS == expected_chain
+        assert "gemini-2.5-flash-lite" not in config.GEMINI_RANKING_MODELS
+        assert "gemini-2.5-flash-lite" not in config.GEMINI_TRANSLATION_MODELS
         assert "gemma-3-27b-it" not in config.GEMINI_RANKING_MODELS
         assert "gemma-3-27b-it" not in config.GEMINI_TRANSLATION_MODELS
 
@@ -203,12 +204,53 @@ class TestModelChainConfigDefaults:
 
 class TestPerKeyModelCooldownAndFallback:
     @pytest.mark.asyncio
-    async def test_429_on_flash_falls_back_to_gemma_on_same_key_and_never_leaks_secret(self, caplog):
+    async def test_503_on_key1_flash_rotates_to_key2_flash_before_gemma_and_never_leaks_secret(self, caplog):
         secret_k1 = "AIzaSySecretKeySlotOne11111"
         secret_k2 = "AIzaSySecretKeySlotTwo22222"
         client = GeminiClient(
             api_key=f"{secret_k1},{secret_k2}",
-            model_chain=["gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-3-27b-it"],
+            model_chain=[
+                "gemini-3.1-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemma-4-31b-it",
+                "gemma-4-26b-a4b-it",
+            ],
+            base_backoff=0.0,
+            cooldown_seconds=60.0,
+        )
+
+        calls: list[tuple[str, str]] = []
+
+        def fake_post(url, headers=None, json=None):
+            key_used = (headers or {}).get("x-goog-api-key", "")
+            calls.append((key_used, url))
+            if len(calls) == 1:
+                return _AsyncRespCtx(_make_resp(503, text_body="high demand"))
+            return _AsyncRespCtx(_make_gemma_text_resp('{"ok": true, "via": "flash-k2"}'))
+
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post = MagicMock(side_effect=fake_post)
+        client._session = mock_session
+
+        with caplog.at_level(logging.INFO), patch.object(client, "_get_openrouter_client", return_value=None):
+            res = await client.generate_json("Sys prompt", "User text")
+
+        assert res == {"ok": True, "via": "flash-k2"}
+        assert len(calls) == 2
+        assert calls[0][0] == secret_k1 and "gemini-3.1-flash-lite:generateContent" in calls[0][1]
+        assert calls[1][0] == secret_k2 and "gemini-3.1-flash-lite:generateContent" in calls[1][1]
+        assert client.last_model_used == "gemini-3.1-flash-lite"
+        assert client.last_key_slot_used == "key#2"
+        assert secret_k1 not in caplog.text
+        assert secret_k2 not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_429_on_flash_falls_back_to_gemma_on_same_key_and_never_leaks_secret(self, caplog):
+        secret_k1 = "AIzaSySecretKeySlotOne11111"
+        client = GeminiClient(
+            api_key=secret_k1,
+            model_chain=["gemini-3.1-flash-lite", "gemma-4-31b-it"],
             base_backoff=0.0,
             cooldown_seconds=60.0,
         )
@@ -228,15 +270,15 @@ class TestPerKeyModelCooldownAndFallback:
         client._session = mock_session
 
         with caplog.at_level(logging.INFO), patch.object(client, "_get_openrouter_client", return_value=None):
-            # Call 1: Flash 429 on key#1 -> immediately falls through to gemma-4-31b-it on key#1
+            # Call 1: Flash 429 on key#1 -> falls through to gemma-4-31b-it on key#1
             res1 = await client.generate_json("Sys   prompt\n\n\nRule 1", "User   text")
-            # Call 2: (key#1, gemini-3.5-flash-lite) still in cooldown -> skips straight to gemma-4-31b-it on key#1
+            # Call 2: (key#1, gemini-3.1-flash-lite) still in cooldown -> skips straight to gemma-4-31b-it on key#1
             res2 = await client.generate_json("Sys prompt", "User text 2")
 
         assert res1 == {"ok": True, "via": "gemma"}
         assert res2 == {"ok": True, "via": "gemma"}
         assert len(calls) == 3
-        assert calls[0][0] == secret_k1 and "gemini-3.5-flash-lite:generateContent" in calls[0][1]
+        assert calls[0][0] == secret_k1 and "gemini-3.1-flash-lite:generateContent" in calls[0][1]
         assert calls[1][0] == secret_k1 and "gemma-4-31b-it:generateContent" in calls[1][1]
         assert calls[2][0] == secret_k1 and "gemma-4-31b-it:generateContent" in calls[2][1]
         assert client.last_model_used == "gemma-4-31b-it"
@@ -249,10 +291,9 @@ class TestPerKeyModelCooldownAndFallback:
         assert "thinkingConfig" not in gemma_payload["generationConfig"]
 
         # Observability logs slot/model cleanly without leaking raw key material
-        assert "key#1/gemini-3.5-flash-lite hit HTTP 429" in caplog.text
+        assert "key#1/gemini-3.1-flash-lite hit HTTP 429" in caplog.text
         assert "key#1/gemma-4-31b-it" in caplog.text
         assert secret_k1 not in caplog.text
-        assert secret_k2 not in caplog.text
 
     @pytest.mark.asyncio
     async def test_all_pairs_exhausted_falls_back_to_openrouter(self, monkeypatch):
@@ -407,3 +448,122 @@ class TestGemmaCompatibilityAndSoraniGates:
         assert "systemInstruction" not in payloads_sent[1]
         assert "responseMimeType" not in payloads_sent[1]["generationConfig"]
         assert "Strict System Rule" in payloads_sent[1]["contents"][0]["parts"][0]["text"]
+
+
+class TestSoraniDistinctCityDeduplication:
+    """Verify Sorani boilerplate stopwords + distinct-city guard prevent cross-city false positives."""
+
+    @pytest.mark.asyncio
+    async def test_hilla_vs_tal_afar_mosul_explosions_not_duplicate(self):
+        from datetime import datetime, timezone
+        from processing.deduplicator import SemanticDeduplicator, has_distinct_city_mismatch
+        from storage.models import Article
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        hilla_title = "دەنگی تەقینەوە لە دەوروبەری شاری حللە بیستراوە"
+        mosul_title = "بیستوونی دەنگی تەقینەوە لە دەوروبەری قەزای تەلەعفەر لە ڕۆژئاوای مووسڵ"
+
+        assert has_distinct_city_mismatch(hilla_title, mosul_title) is True
+
+        dedup = SemanticDeduplicator(db=MagicMock(), api_key="", base_backoff=0.0)
+        cand = Article(
+            id=202,
+            original_url="https://t.me/SabrenNewss/202",
+            canonical_url="https://t.me/SabrenNewss/202",
+            original_title="Sound of explosion heard near Hilla city",
+            translated_title=hilla_title,
+            translated_summary="دەنگی تەقینەوەیەک لە دەوروبەری شاری حللە لە پارێزگای بابل بیستراوە.",
+            source_name="Sabereen News",
+            published_at=now_iso,
+        )
+        history = [
+            {
+                "id": 101,
+                "original_title": "Explosion heard near Tal Afar west of Mosul",
+                "translated_title": mosul_title,
+                "translated_summary": "سەرچاوەکان باسی بیستنی دەنگی تەقینەوە لە دەوروبەری قەزای تەلەعفەر دەکەن.",
+                "source_name": "Al Jazeera",
+                "published_at": now_iso,
+                "telegram_message_id": 5001,
+            }
+        ]
+        res = await dedup.check_post_translation_duplicate(cand, recent_history=history)
+        assert res.is_duplicate is False
+
+    @pytest.mark.asyncio
+    async def test_abhar_vs_isfahan_casualties_not_duplicate(self):
+        from datetime import datetime, timezone
+        from processing.deduplicator import SemanticDeduplicator, has_distinct_city_mismatch
+        from storage.models import Article
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        abhar_title = "ژمارەی قوربانیانی هێرشەکەی سەر یەکە پیشەسازییەکانی ئەبهر بەرز بووەوە"
+        isfahan_title = (
+            "بەرپرسانی ئیسفهان لە ئێران ڕایانگەیاند کە ژمارەی کوانییەکانی هێرشەکە "
+            "بۆ سەر پارێزگاکە بۆ 10 کەس بەرز بووەوە"
+        )
+
+        assert has_distinct_city_mismatch(abhar_title, isfahan_title) is True
+
+        dedup = SemanticDeduplicator(db=MagicMock(), api_key="", base_backoff=0.0)
+        cand = Article(
+            id=204,
+            original_url="https://t.me/IRNA_1313/204",
+            canonical_url="https://t.me/IRNA_1313/204",
+            original_title="Casualties rise in Abhar industrial attack",
+            translated_title=abhar_title,
+            translated_summary="لە ئەنجامی هێرشەکەی سەر یەکە پیشەسازییەکانی ئەبهر ژمارەی قوربانیانی بەرز بووەوە.",
+            source_name="IRNA",
+            published_at=now_iso,
+        )
+        history = [
+            {
+                "id": 103,
+                "original_title": "Isfahan attack death toll rises to 10",
+                "translated_title": isfahan_title,
+                "translated_summary": "بەرپرسانی پارێزگای ئیسفهان ڕایانگەیاند ژمارەی قوربانییەکانی هێرشەکە گەیشتە 10 کەس.",
+                "source_name": "Mehrnews",
+                "published_at": now_iso,
+                "telegram_message_id": 5002,
+            }
+        ]
+        res = await dedup.check_post_translation_duplicate(cand, recent_history=history)
+        assert res.is_duplicate is False
+
+    @pytest.mark.asyncio
+    async def test_same_muscat_embassy_strike_still_blocked_as_duplicate(self):
+        from datetime import datetime, timezone
+        from processing.deduplicator import SemanticDeduplicator, has_distinct_city_mismatch
+        from storage.models import Article
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        title_a = "هێرشی مووشەکی بۆ سەر باڵیۆزخانەی ئەمریکا لە مەسقەت"
+        title_b = "باڵیۆزخانەی ئەمریکا لە مەسقەت بە مووشەک کرایە ئامانج"
+
+        assert has_distinct_city_mismatch(title_a, title_b) is False
+
+        dedup = SemanticDeduplicator(db=MagicMock(), api_key="", base_backoff=0.0)
+        cand = Article(
+            id=302,
+            original_url="https://t.me/AjaNews/302",
+            canonical_url="https://t.me/AjaNews/302",
+            original_title="Missile strike targets US embassy in Muscat",
+            translated_title=title_a,
+            translated_summary="مووشەکێک باڵیۆزخانەی ئەمریکای لە مەسقەتی پایتەختی عومان کردە ئامانج.",
+            source_name="Al Jazeera",
+            published_at=now_iso,
+        )
+        history = [
+            {
+                "id": 301,
+                "original_title": "US embassy in Muscat hit by missile",
+                "translated_title": title_b,
+                "translated_summary": "هێرشێکی مووشەکی کرایە سەر باڵیۆزخانەی ئەمریکا لە مەسقەت لە عومان.",
+                "source_name": "Reuters",
+                "published_at": now_iso,
+                "telegram_message_id": 6001,
+            }
+        ]
+        res = await dedup.check_post_translation_duplicate(cand, recent_history=history)
+        assert res.is_duplicate is True
+

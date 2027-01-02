@@ -108,7 +108,96 @@ _SORANI_STOPWORDS: set[str] = {
     "سەرچاوە", "سەرچاوەی", "سەرچاوەیەک", "سەرچاوەیەکی", "سەرچاوەکان", "سەرچاوەکانی",
     "مراسل", "مراسلی", "پەیامنێر", "پەیامنێری", "گوتەبێژ", "گوتەبێژی", "وتەبێژ", "وتەبێژی",
     "من", "تۆ", "ئێمە", "ئێوە", "ئەوان", "دەزانم", "دەزانێت", "وتی", "گوتی", "وتیشی", "گوتیشی",
+    # Geographic/administrative & journalistic boilerplate (never specific event identifiers)
+    "شاری", "شار", "قەزای", "قەزا", "ناحیەی", "ناحیە", "پارێزگای", "پاریزگای", "پارێزگا",
+    "دەوروبەری", "دەوروبەر", "ناوچەی", "ناوچە", "ناوچەکە",
+    "بیستراوە", "بیسترا", "بیستنی", "بیستوونی", "بیستن",
+    "ژمارەی", "ژمارە", "لایەنە", "لایەنەکان", "لایەنەکانی",
+    "لەبارەی", "بڵاوکردەوە", "بڵاوی", "ئەنجامی", "ئەنجام",
+    "بەرز", "بووەوە", "دەکەن", "سەر", "قوربانیانی", "قوربانی", "قوربانییەکانی", "کەس",
+    "هێرشە", "هێرشەکە", "هێرشەکانی", "هێرشەکان", "تەقینەوە", "تەقینەوەی", "دەنگی", "دەنگ",
+    "ڕایانگەیاند", "رایانگەیاند", "بەرپرسانێکی", "سەرچاوەکان",
 }
+
+# Specific city/province anchors across Iraq, Kurdistan, Iran & Middle East (Sorani/AR/FA/EN)
+# Used by distinct-location guard so fuzzy Sorani title similarity never merges different cities.
+_CITY_PROVINCE_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # Iraq & Kurdistan
+    ("city:hilla", ("hilla", "hillah", "babylon", "حللە", "حلە", "حله", "الحلة", "الحله", "بابل")),
+    ("city:tal_afar", ("tal afar", "talafar", "تەلەعفەر", "تلعفر")),
+    ("city:mosul", ("mosul", "nineveh", "مووسڵ", "موسڵ", "موسل", "الموصل", "نەینەوا", "نينوى")),
+    ("city:erbil", ("erbil", "hewler", "هەولێر", "اربيل", "أربيل", "اربیل")),
+    ("city:karbala", ("karbala", "کەربەلا", "كربلاء", "کربلا")),
+    ("city:najaf", ("najaf", "نەجەف", "النجف", "نجف")),
+    ("city:baghdad", ("baghdad", "بەغدا", "بغداد")),
+    ("city:basra", ("basra", "بەسرە", "بەصرە", "البصرة", "بصره")),
+    ("city:kirkuk", ("kirkuk", "کەرکوک", "کەرکووک", "كركوك")),
+    ("city:sulaymaniyah", ("sulaymaniyah", "slemani", "سلێمانی", "السليمانية")),
+    ("city:duhok", ("duhok", "دهۆک", "دهوك")),
+    ("city:halabja", ("halabja", "هەڵەبجە", "حلبجة")),
+    ("city:anbar", ("anbar", "ئەنبار", "الأنبار", "انبار")),
+    ("city:diyala", ("diyala", "دیالە", "ديالى", "دیالی")),
+    ("city:ramadi", ("ramadi", "ڕومادی", "الرمادي", "رمادی")),
+    ("city:fallujah", ("fallujah", "فەلوجە", "فەلووجە", "الفلوجة")),
+    ("city:nasiriyah", ("nasiriyah", "dhi qar", "ناسریە", "الناصرية", "زیقار")),
+    ("city:amarah", ("amarah", "maysan", "عیمارە", "العمارة", "میسان")),
+    ("city:tikrit", ("tikrit", "saladin", "تکریت", "تكريت", "سەڵاحەدین")),
+    ("city:sinjar", ("sinjar", "شنگال", "سنجار")),
+    ("city:baqubah", ("baqubah", "بەعقوبە", "بعقوبة")),
+    ("city:qamishli", ("qamishli", "qamishlo", "قامیشلۆ", "قامشلو", "القامشلي")),
+    ("city:hasakah", ("hasakah", "حەسەکە", "الحسكة")),
+    ("city:kobani", ("kobani", "kobane", "کۆبانێ", "کۆبانی", "عين العرب")),
+    # Iran
+    ("city:abhar", ("abhar", "ئەبهر", "ئەبهەر", "ابهر", "أبهر")),
+    ("city:zanjan", ("zanjan", "زەنجان", "زنجان")),
+    ("city:isfahan", ("isfahan", "esfahan", "ئیسفهان", "ئەسفەهان", "ئیسفەهان", "اصفهان", "أصفهان")),
+    ("city:khuzestan", ("khuzestan", "ahvaz", "خوزستان", "خووزستان", "أهواز", "اهواز", "ئەهواز")),
+    ("city:bushehr", ("bushehr", "بوشهر", "بووشەهر", "بوشەهر")),
+    ("city:tehran", ("tehran", "تاران", "تەهران", "طهران", "تهران")),
+    ("city:tabriz", ("tabriz", "تەورێز", "تەبریز", "تبریز", "تبريز")),
+    ("city:mashhad", ("mashhad", "مەشهەد", "مشهد")),
+    ("city:shiraz", ("shiraz", "شیراز", "شيراز")),
+    ("city:kermanshah", ("kermanshah", "کرماشان", "کرمانشاه")),
+    ("city:sanandaj", ("sanandaj", "سنە", "سنندج")),
+    ("city:urmia", ("urmia", "ورمێ", "ارومیه", "أورمية")),
+    ("city:mahabad", ("mahabad", "مەهاباد", "مهاباد")),
+    ("city:bandar_abbas", ("bandar abbas", "بەندەر عەباس", "بندرعباس", "بندر عباس")),
+    ("city:natanz", ("natanz", "نەتەنز", "نطنز")),
+    ("city:fordow", ("fordow", "فۆردۆ", "فردو")),
+    ("city:arak", ("arak", "ئەراک", "اراک")),
+    ("city:qom", ("qom", "قوم", "قم")),
+    ("city:kerman", ("kerman", "کرمان")),
+    ("city:zahedan", ("zahedan", "زاهیدان", "زاهدان")),
+    # Middle East
+    ("city:muscat", ("muscat", "مەسقەت", "مسقط")),
+    ("city:bahrain", ("bahrain", "manama", "بەحرەین", "مەنامە", "البحرين", "المنامة")),
+    ("city:beirut", ("beirut", "بەیروت", "بەیرووت", "بيروت", "بیروت")),
+    ("city:damascus", ("damascus", "دیمەشق", "دمشق")),
+    ("city:aleppo", ("aleppo", "حەلەب", "حلب")),
+    ("city:idlib", ("idlib", "ئیدلیب", "إدلب", "ادلب")),
+    ("city:homs", ("homs", "حومس", "حمس", "حمص")),
+    ("city:latakia", ("latakia", "لازقیە", "اللاذقية")),
+    ("city:tartous", ("tartous", "tartus", "تەرتووس", "تەرتوس", "طرطوس")),
+    ("city:sanaa", ("sanaa", "سەنعا", "صنعاء", "صنعا")),
+    ("city:aden", ("aden", "عەدەن", "عدن")),
+    ("city:hodeidah", ("hodeidah", "hudaydah", "حودەیدە", "الحديدة")),
+    ("city:taiz", ("taiz", "تەعز", "تعز")),
+    ("city:dubai", ("dubai", "دوبەی", "دبي", "دبی")),
+    ("city:abu_dhabi", ("abu dhabi", "ئەبوزەبی", "أبوظبي", "ابوظبی")),
+    ("city:doha", ("doha", "دەوحە", "الدوحة", "دوحه")),
+    ("city:riyadh", ("riyadh", "ڕیاز", "ریاز", "الرياض")),
+    ("city:jeddah", ("jeddah", "جەددە", "جددە", "جدة")),
+    ("city:amman", ("amman", "عەممان", "عمان")),
+    ("city:cairo", ("cairo", "قاهیرە", "القاهرة")),
+    ("city:gaza", ("gaza", "غەززە", "غەزە", "غزة")),
+    ("city:rafah", ("rafah", "ڕەفەح", "رفح")),
+    ("city:ramallah", ("ramallah", "ڕامەڵڵا", "رام الله")),
+    ("city:tel_aviv", ("tel aviv", "تەلئەبیب", "تەل ئەبیب", "تل أبيب")),
+    ("city:haifa", ("haifa", "حەیفا", "حيفا")),
+    ("city:jerusalem", ("jerusalem", "ئۆرشەلیم", "القدس")),
+    ("city:ankara", ("ankara", "ئەنقەرە", "ئەنکەرە", "أنقرة", "آنکارا")),
+    ("city:istanbul", ("istanbul", "ئیستەنبوڵ", "ئەستەنبوڵ", "إسطنبول", "استانبول")),
+)
 
 # Broad actors/locations/titles that MUST NOT by themselves merge unrelated stories
 _BROAD_CONTEXT_TOKENS: set[str] = {
@@ -131,7 +220,12 @@ _BROAD_CONTEXT_TOKENS: set[str] = {
     "سەرچاوە", "سەرچاوەی", "سەرچاوەیەک", "سەرچاوەکان", "سەرچاوەکانی",
     "مراسل", "پەیامنێر", "پەیامنێری", "گوتەبێژ", "گوتەبێژی", "وتەبێژ", "وتەبێژی",
     "بەپەلە", "بەپەلەی", "بهپهله", "عاجل",
-    "کۆبوونەوە", "دۆخ", "دۆخی", "ناوچە", "ناوچەکە", "ئەمنی", "جیهان", "کەناڵدا", "هەواڵی",
+    "کۆبوونەوە", "دۆخ", "دۆخی", "ناوچە", "ناوچەی", "ناوچەکە", "ئەمنی", "جیهان", "کەناڵدا", "هەواڵی",
+    "شاری", "شار", "قەزای", "ناحیەی", "پارێزگای", "پاریزگای", "دەوروبەری",
+    "بیستراوە", "بیسترا", "بیستنی", "بیستوونی", "ژمارەی", "لایەنە", "لایەنەکان",
+    "لەبارەی", "بڵاوکردەوە", "بڵاوکرایەوە", "ڕایگەیاند", "ڕایانگەیاند",
+    "ئەنجامی", "بەرز", "بووەوە", "دەکات", "دەکەن", "سەر", "لەسەر",
+    "هێرشە", "هێرشەکە", "هێرشەکانی", "هێرشەکان", "تەقینەوە", "تەقینەوەی", "دەنگی", "قوربانیانی", "کەس",
 }
 
 # Generic conflict, kinetic, and newsroom terms that MUST NEVER alone trigger a
@@ -768,6 +862,63 @@ def has_country_mismatch(cand: Any, ref: Any) -> bool:
 def has_country_mismatch_texts(text_a: str, text_b: str) -> bool:
     """Convenience hard country mismatch check for two raw title/text strings."""
     return has_country_mismatch(text_a, text_b)
+
+
+def _compile_city_province_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    compiled: list[tuple[str, re.Pattern[str]]] = []
+    for city_id, terms in _CITY_PROVINCE_ANCHORS:
+        norm_terms = sorted(
+            {normalize_arabic_kurdish_text(t) for t in terms if normalize_arabic_kurdish_text(t)},
+            key=len,
+            reverse=True,
+        )
+        if not norm_terms:
+            continue
+        alts = "|".join(re.escape(t) for t in norm_terms)
+        pat = re.compile(
+            rf"(?<![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])(?:{alts})(?:ی|دا|ەوە|یه|یا)?(?![A-Za-z0-9_\u0621-\u064A\u0671-\u06D5])",
+            re.IGNORECASE,
+        )
+        compiled.append((city_id, pat))
+    return tuple(compiled)
+
+
+_COMPILED_CITY_PROVINCE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    _compile_city_province_patterns()
+)
+
+
+def extract_city_province_anchors(text: str) -> set[str]:
+    """Extract normalized city/province anchor IDs from Sorani, Arabic, Persian, or English text."""
+    norm = normalize_arabic_kurdish_text(text or "")
+    if not norm:
+        return set()
+    matched: set[str] = set()
+    for city_id, pat in _COMPILED_CITY_PROVINCE_PATTERNS:
+        if pat.search(norm):
+            matched.add(city_id)
+    return matched
+
+
+def has_distinct_city_mismatch(
+    title_a: str,
+    title_b: str,
+    *,
+    body_a: str = "",
+    body_b: str = "",
+) -> bool:
+    """
+    Return True when both stories contain at least one specific city/province anchor
+    and their city/province sets are completely disjoint (title-first so a shared
+    capital dateline in body text never merges two distinct cities in headlines).
+    """
+    cities_a = extract_city_province_anchors(title_a)
+    cities_b = extract_city_province_anchors(title_b)
+    if not cities_a and body_a:
+        cities_a = extract_city_province_anchors(body_a)
+    if not cities_b and body_b:
+        cities_b = extract_city_province_anchors(body_b)
+    return bool(cities_a and cities_b and not (cities_a & cities_b))
 
 
 def _is_generic_conflict_token(tok: str) -> bool:
@@ -2111,8 +2262,11 @@ class SemanticDeduplicator:
                     contain = len(shared) / max(1, min(len(cand_tokens), len(p_tokens))) if (cand_tokens and p_tokens) else 0.0
                     t_fuzz = fuzz.ratio(cand_ku_title, p_title) / 100.0 if (cand_ku_title and p_title) else 0.0
                     s_fuzz = fuzz.token_set_ratio(cand_ku_sum, p_sum) / 100.0 if (cand_ku_sum and p_sum) else 0.0
+                    distinct_city = has_distinct_city_mismatch(
+                        cand_ku_title, p_title, body_a=cand_ku_sum, body_b=p_sum
+                    )
 
-                    if (t_fuzz >= 0.72 or (s_fuzz >= 0.78 and contain >= 0.65)) and not has_sorani_delta:
+                    if not distinct_city and (t_fuzz >= 0.72 or (s_fuzz >= 0.78 and contain >= 0.65)) and not has_sorani_delta:
                         matched_title = _reference_display_title(p)
                         return DedupResult(
                             is_duplicate=True,
@@ -2178,6 +2332,15 @@ class SemanticDeduplicator:
             ref_raw_title = strip_breaking_prefix_for_dedup((item.get("translated_title") or "").strip())
             ref_raw_sum = strip_breaking_prefix_for_dedup((item.get("translated_summary") or "").strip()[:320])
             if not ref_raw_title and not ref_raw_sum:
+                continue
+
+            # Distinct-city/province guard: never merge explosions/casualties in two disjoint cities
+            if has_distinct_city_mismatch(
+                cand_clean_title,
+                ref_raw_title,
+                body_a=cand_clean_sum,
+                body_b=ref_raw_sum,
+            ):
                 continue
 
             ref_ku_title = normalize_arabic_kurdish_text(ref_raw_title)

@@ -716,16 +716,21 @@ class GeminiClient:
                     await asyncio.sleep(delay)
 
                 tried_any_request = False
-                for key_offset in range(total_keys):
-                    key_idx = (self._current_key_index + key_offset) % total_keys
-                    key = self._api_keys[key_idx]
-                    slot = self._key_slot(key_idx)
-
-                    if time.monotonic() < self._cooldowns.get(key, 0.0):
+                start_key_idx = self._current_key_index
+                # Model-outer, key-inner rotation: exhaust healthy keys on the fastest
+                # model (e.g. gemini-3.1-flash-lite) before downgrading to slower/Gemma models.
+                for active_model in list(model_chain):
+                    if self._is_model_unavailable(active_model):
                         continue
 
-                    for active_model in list(model_chain):
+                    for key_offset in range(total_keys):
                         if self._is_model_unavailable(active_model):
+                            break
+                        key_idx = (start_key_idx + key_offset) % total_keys
+                        key = self._api_keys[key_idx]
+                        slot = self._key_slot(key_idx)
+
+                        if time.monotonic() < self._cooldowns.get(key, 0.0):
                             continue
                         if not self._is_pair_available(key_idx, key, active_model, time.monotonic()):
                             continue
@@ -900,10 +905,6 @@ class GeminiClient:
                                 last_error = f"{slot}/{active_model} failed: {_redact_error(str(e))[:160]}"
                                 logger.warning("Google AI Studio %s; advancing.", last_error)
                                 break
-
-                        # If whole key hit an auth error (401/403), skip remaining models on this key
-                        if time.monotonic() < self._cooldowns.get(key, 0.0):
-                            break
 
                 # Rotate starting key index if nothing succeeded on current key
                 self._current_key_index = (self._current_key_index + 1) % total_keys

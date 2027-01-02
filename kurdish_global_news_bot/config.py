@@ -303,14 +303,12 @@ def _load_model_chain(raw_env: str | None, default_chain: list[str]) -> list[str
 
 _DEFAULT_GEMINI_RANKING_MODELS: list[str] = [
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
 ]
 _DEFAULT_GEMINI_TRANSLATION_MODELS: list[str] = [
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
