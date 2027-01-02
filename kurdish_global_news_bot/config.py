@@ -302,16 +302,18 @@ def _load_model_chain(raw_env: str | None, default_chain: list[str]) -> list[str
 
 
 _DEFAULT_GEMINI_RANKING_MODELS: list[str] = [
-    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemma-4-26b-a4b-it",
-    "gemma-3-27b-it",
-]
-_DEFAULT_GEMINI_TRANSLATION_MODELS: list[str] = [
+    "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
-    "gemma-3-27b-it",
+]
+_DEFAULT_GEMINI_TRANSLATION_MODELS: list[str] = [
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
 ]
 
 GEMINI_RANKING_MODELS: list[str] = _load_model_chain(
@@ -324,6 +326,12 @@ GEMINI_TRANSLATION_MODELS: list[str] = _load_model_chain(
 )
 GEMINI_UNAVAILABLE_MODEL_TTL_SECONDS: float = max(
     60.0, _float(os.getenv("GEMINI_UNAVAILABLE_MODEL_TTL_SECONDS"), 3600.0)
+)
+GEMINI_TRANSIENT_MODEL_COOLDOWN_SECONDS: float = max(
+    10.0, _float(os.getenv("GEMINI_TRANSIENT_MODEL_COOLDOWN_SECONDS"), 180.0)
+)
+GEMMA_REQUEST_TIMEOUT_SECONDS: float = max(
+    3.0, min(30.0, _float(os.getenv("GEMMA_REQUEST_TIMEOUT_SECONDS"), 8.0))
 )
 MAX_GEMINI_CANDIDATES_PER_CYCLE: int = _int(os.getenv("MAX_GEMINI_CANDIDATES_PER_CYCLE"), 12)
 GEMINI_RANK_BATCH_SIZE: int = max(1, min(15, _int(os.getenv("GEMINI_RANK_BATCH_SIZE"), 12)))

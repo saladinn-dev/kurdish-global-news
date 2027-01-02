@@ -32,7 +32,9 @@ from config import (
     GEMINI_MODEL,
     GEMINI_QUOTA_COOLDOWN_SECONDS,
     GEMINI_REQUEST_PACING_SECONDS,
+    GEMINI_TRANSIENT_MODEL_COOLDOWN_SECONDS,
     GEMINI_UNAVAILABLE_MODEL_TTL_SECONDS,
+    GEMMA_REQUEST_TIMEOUT_SECONDS,
     OPENROUTER_API_KEY,
     REQUEST_TIMEOUT,
     resolve_gemini_model_name,
@@ -195,6 +197,12 @@ class GeminiClient:
                 else unavailable_model_ttl_seconds
             ),
         )
+        self._model_transient_cooldowns: dict[str, float] = {}
+        self._model_transient_strikes: dict[str, int] = {}
+        self._transient_model_cooldown_seconds: float = float(
+            GEMINI_TRANSIENT_MODEL_COOLDOWN_SECONDS
+        )
+        self._gemma_timeout_seconds: float = float(GEMMA_REQUEST_TIMEOUT_SECONDS)
         self._cooldown_seconds = (
             GEMINI_KEY_COOLDOWN_SECONDS if cooldown_seconds is None else max(0.0, cooldown_seconds)
         )
@@ -321,7 +329,53 @@ class GeminiClient:
 
     def _is_model_unavailable(self, model: str, now: Optional[float] = None) -> bool:
         ref = time.monotonic() if now is None else now
-        return ref < self._unavailable_models.get(model, 0.0)
+        if ref < self._unavailable_models.get(model, 0.0):
+            return True
+        if ref < self._model_transient_cooldowns.get(model, 0.0):
+            return True
+        return False
+
+    def _is_model_transiently_cooling(self, model: str, now: Optional[float] = None) -> bool:
+        ref = time.monotonic() if now is None else now
+        return ref < self._model_transient_cooldowns.get(model, 0.0)
+
+    def _record_model_transient_strike(self, model: str, slot: str, reason: str) -> bool:
+        """
+        Increment consecutive HTTP 503/timeout strike counter for `model`.
+        After 2 consecutive strikes, place the entire model into a 180s global cooldown
+        and return True so callers skip it immediately across all remaining keys/requests.
+        """
+        strikes = self._model_transient_strikes.get(model, 0) + 1
+        if strikes >= 2:
+            until = time.monotonic() + max(0.0, self._transient_model_cooldown_seconds)
+            self._model_transient_cooldowns[model] = max(
+                self._model_transient_cooldowns.get(model, 0.0), until
+            )
+            self._model_transient_strikes[model] = 0
+            logger.warning(
+                "Model '%s' hit %d consecutive %s failures (latest %s); "
+                "placing on %.0fs global cooldown.",
+                model,
+                strikes,
+                reason,
+                slot,
+                self._transient_model_cooldown_seconds,
+            )
+            return True
+        self._model_transient_strikes[model] = strikes
+        logger.warning(
+            "%s/%s hit %s (strike %d/2 before %.0fs model cooldown); advancing.",
+            slot,
+            model,
+            reason,
+            strikes,
+            self._transient_model_cooldown_seconds,
+        )
+        return False
+
+    def _clear_model_transient_state(self, model: str) -> None:
+        self._model_transient_strikes.pop(model, None)
+        self._model_transient_cooldowns.pop(model, None)
 
     def _mark_model_unavailable(self, model: str, ttl_seconds: Optional[float] = None) -> float:
         ttl = self._unavailable_model_ttl_seconds if ttl_seconds is None else max(1.0, float(ttl_seconds))
@@ -694,125 +748,143 @@ class GeminiClient:
                             self._calls_cycle += 1
                             self._bump_daily_call_counter()
                             try:
-                                async with session.post(endpoint, headers=headers, json=payload) as response:
-                                    if response.status == 200:
-                                        self._clear_pair_cooldown(key_idx, key, active_model)
-                                        data = await response.json(content_type=None)
-                                        candidates = data.get("candidates", [])
-                                        if not candidates:
-                                            raise GeminiAPIError("Gemini API returned no candidates.")
-                                        parts = candidates[0].get("content", {}).get("parts", [])
-                                        if not parts:
-                                            raise GeminiAPIError("Gemini API returned empty content parts.")
+                                async def _post_and_read() -> tuple[int, Any, str]:
+                                    async with session.post(endpoint, headers=headers, json=payload) as resp:
+                                        if resp.status == 200:
+                                            return 200, await resp.json(content_type=None), ""
+                                        return resp.status, None, _redact_error(await resp.text())
 
-                                        raw_text = str(parts[0].get("text", "")).strip()
-                                        parsed = self._extract_json_object(raw_text)
-                                        self._current_key_index = key_idx
-                                        self.last_model_used = active_model
-                                        self.last_key_slot_used = slot
-                                        if saw_404_before_success and not self._explicit_model_chain and self._model != active_model:
-                                            logger.info(
-                                                "Gemini fast fallback model '%s' succeeded after HTTP 404; "
-                                                "promoting '%s' for remaining requests.",
-                                                active_model,
-                                                active_model,
-                                            )
-                                            self._model = active_model
-                                        logger.info(
-                                            "Google AI Studio succeeded via %s/%s",
-                                            slot,
-                                            active_model,
-                                        )
-                                        return parsed
-
-                                    err_text = _redact_error(await response.text())
-                                    err_lower = err_text.lower()
-                                    last_error = f"HTTP {response.status}: {err_text[:180]}"
-
-                                    # HTTP 404: cache model as unavailable and immediately try next model on same key
-                                    if response.status == 404:
-                                        saw_404_before_success = True
-                                        self._mark_model_unavailable(active_model)
-                                        logger.warning(
-                                            "Google AI Studio model '%s' returned HTTP 404 (%s); "
-                                            "caching as unavailable for %.0fs and skipping.",
-                                            active_model,
-                                            slot,
-                                            self._unavailable_model_ttl_seconds,
-                                        )
-                                        break
-
-                                    # HTTP 400 compatibility quirk: retry once folded without responseMimeType / thinkingConfig
-                                    if (
-                                        not folded_retry_used
-                                        and _is_payload_compat_error(response.status, err_lower)
-                                    ):
-                                        folded_retry_used = True
-                                        logger.info(
-                                            "%s/%s rejected structured payload (HTTP 400); "
-                                            "retrying with folded system prompt & plain JSON output.",
-                                            slot,
-                                            active_model,
-                                        )
-                                        payload = _build_payload_for_model(
-                                            active_model,
-                                            fold_system_into_user=True,
-                                            omit_response_mime_type=True,
-                                        )
-                                        continue
-
-                                    is_auth_err = response.status in (401, 403)
-                                    is_daily_quota = (
-                                        "per day" in err_lower
-                                        or "daily" in err_lower
-                                        or "resource_exhausted" in err_lower
+                                if _is_gemma_model(active_model):
+                                    status_code, data, err_text = await asyncio.wait_for(
+                                        _post_and_read(),
+                                        timeout=self._gemma_timeout_seconds,
                                     )
-                                    is_rate_or_auth = (
-                                        response.status in (401, 403, 429)
-                                        or "quota" in err_lower
-                                        or "rate" in err_lower
+                                else:
+                                    status_code, data, err_text = await _post_and_read()
+
+                                if status_code == 200:
+                                    self._clear_pair_cooldown(key_idx, key, active_model)
+                                    self._clear_model_transient_state(active_model)
+                                    candidates = (data or {}).get("candidates", [])
+                                    if not candidates:
+                                        raise GeminiAPIError("Gemini API returned no candidates.")
+                                    parts = candidates[0].get("content", {}).get("parts", [])
+                                    if not parts:
+                                        raise GeminiAPIError("Gemini API returned empty content parts.")
+
+                                    raw_text = str(parts[0].get("text", "")).strip()
+                                    parsed = self._extract_json_object(raw_text)
+                                    self._current_key_index = key_idx
+                                    self.last_model_used = active_model
+                                    self.last_key_slot_used = slot
+                                    if saw_404_before_success and not self._explicit_model_chain and self._model != active_model:
+                                        logger.info(
+                                            "Gemini fast fallback model '%s' succeeded after HTTP 404; "
+                                            "promoting '%s' for remaining requests.",
+                                            active_model,
+                                            active_model,
+                                        )
+                                        self._model = active_model
+                                    logger.info(
+                                        "Google AI Studio succeeded via %s/%s",
+                                        slot,
+                                        active_model,
                                     )
+                                    return parsed
 
-                                    if is_auth_err:
-                                        rate_limit_hits += 1
-                                        self._rate_limit_hits_cycle += 1
-                                        self._mark_key_cooldown(key, self._quota_cooldown_seconds)
-                                        logger.warning(
-                                            "%s hit HTTP %d auth error (%.0fs whole-key cooldown); rotating to next key.",
-                                            slot,
-                                            response.status,
-                                            self._quota_cooldown_seconds,
-                                        )
-                                        break
+                                err_lower = err_text.lower()
+                                last_error = f"HTTP {status_code}: {err_text[:180]}"
 
-                                    if is_rate_or_auth:
-                                        rate_limit_hits += 1
-                                        self._rate_limit_hits_cycle += 1
-                                        cd = (
-                                            self._quota_cooldown_seconds
-                                            if is_daily_quota
-                                            else self._cooldown_seconds
-                                        )
-                                        self._mark_pair_cooldown(key_idx, key, active_model, cd)
-                                        logger.warning(
-                                            "%s/%s hit HTTP %d (%.0fs cooldown); trying next available model/key.",
-                                            slot,
-                                            active_model,
-                                            response.status,
-                                            cd,
-                                        )
-                                        break
+                                # HTTP 404: cache model as unavailable and immediately try next model on same key
+                                if status_code == 404:
+                                    saw_404_before_success = True
+                                    self._mark_model_unavailable(active_model)
+                                    logger.warning(
+                                        "Google AI Studio model '%s' returned HTTP 404 (%s); "
+                                        "caching as unavailable for %.0fs and skipping.",
+                                        active_model,
+                                        slot,
+                                        self._unavailable_model_ttl_seconds,
+                                    )
+                                    break
 
-                                    if response.status >= 500:
-                                        logger.warning(
-                                            "%s/%s hit HTTP %d; advancing to next model/key.",
-                                            slot,
-                                            active_model,
-                                            response.status,
-                                        )
-                                        break
+                                # HTTP 400 compatibility quirk: retry once folded without responseMimeType / thinkingConfig
+                                if (
+                                    not folded_retry_used
+                                    and _is_payload_compat_error(status_code, err_lower)
+                                ):
+                                    folded_retry_used = True
+                                    logger.info(
+                                        "%s/%s rejected structured payload (HTTP 400); "
+                                        "retrying with folded system prompt & plain JSON output.",
+                                        slot,
+                                        active_model,
+                                    )
+                                    payload = _build_payload_for_model(
+                                        active_model,
+                                        fold_system_into_user=True,
+                                        omit_response_mime_type=True,
+                                    )
+                                    continue
 
-                                    raise GeminiAPIError(f"Gemini API error ({last_error})")
+                                is_auth_err = status_code in (401, 403)
+                                is_daily_quota = (
+                                    "per day" in err_lower
+                                    or "daily" in err_lower
+                                    or "resource_exhausted" in err_lower
+                                )
+                                is_rate_or_auth = (
+                                    status_code in (401, 403, 429)
+                                    or "quota" in err_lower
+                                    or "rate" in err_lower
+                                )
+
+                                if is_auth_err:
+                                    rate_limit_hits += 1
+                                    self._rate_limit_hits_cycle += 1
+                                    self._mark_key_cooldown(key, self._quota_cooldown_seconds)
+                                    logger.warning(
+                                        "%s hit HTTP %d auth error (%.0fs whole-key cooldown); rotating to next key.",
+                                        slot,
+                                        status_code,
+                                        self._quota_cooldown_seconds,
+                                    )
+                                    break
+
+                                if is_rate_or_auth:
+                                    rate_limit_hits += 1
+                                    self._rate_limit_hits_cycle += 1
+                                    cd = (
+                                        self._quota_cooldown_seconds
+                                        if is_daily_quota
+                                        else self._cooldown_seconds
+                                    )
+                                    self._mark_pair_cooldown(key_idx, key, active_model, cd)
+                                    logger.warning(
+                                        "%s/%s hit HTTP %d (%.0fs cooldown); trying next available model/key.",
+                                        slot,
+                                        active_model,
+                                        status_code,
+                                        cd,
+                                    )
+                                    break
+
+                                if status_code == 503:
+                                    self._record_model_transient_strike(
+                                        active_model, slot, "HTTP 503 (high demand)"
+                                    )
+                                    break
+
+                                if status_code >= 500:
+                                    logger.warning(
+                                        "%s/%s hit HTTP %d; advancing to next model/key.",
+                                        slot,
+                                        active_model,
+                                        status_code,
+                                    )
+                                    break
+
+                                raise GeminiAPIError(f"Gemini API error ({last_error})")
 
                             except json.JSONDecodeError as e:
                                 raise GeminiAPIError(f"Gemini returned invalid JSON: {e}") from e
@@ -820,7 +892,9 @@ class GeminiClient:
                                 raise
                             except asyncio.TimeoutError:
                                 last_error = f"{slot}/{active_model} request timed out"
-                                logger.warning("Google AI Studio %s; advancing.", last_error)
+                                self._record_model_transient_strike(
+                                    active_model, slot, "timeout"
+                                )
                                 break
                             except Exception as e:
                                 last_error = f"{slot}/{active_model} failed: {_redact_error(str(e))[:160]}"
