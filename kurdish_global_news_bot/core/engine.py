@@ -680,7 +680,12 @@ class NewsEngine:
         """Current UTC timestamp helper (centralized for deterministic test clocks)."""
         return datetime.now(timezone.utc)
 
-    async def _discovery_cycle(self, *, bypass_cooldown: bool = False) -> None:
+    async def _discovery_cycle(
+        self,
+        *,
+        bypass_cooldown: bool = False,
+        catchup_mode: bool = False,
+    ) -> None:
         """
         Run one discovery & publishing cycle:
         0. Check persisted 15-minute post-batch cooldown (`BATCH_COOLDOWN` in `system_logs`)
@@ -765,7 +770,9 @@ class NewsEngine:
                 # Fetch from all sources concurrently
                 all_raw_articles: list[RawArticle] = []
                 fetch_tasks = [
-                    self._fetch_from_source(source) for source in self._sources if source.enabled
+                    self._fetch_from_source(source, catchup_mode=catchup_mode)
+                    for source in self._sources
+                    if source.enabled
                 ]
                 results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
 
@@ -2006,17 +2013,63 @@ class NewsEngine:
             return max(base, 50.0)
         return base
 
-    async def _fetch_from_source(self, source: BaseSource) -> list[RawArticle]:
+    @staticmethod
+    def _filter_catchup_articles(
+        articles: list[RawArticle],
+        *,
+        max_age_minutes: float,
+        now_utc: Optional[datetime] = None,
+    ) -> list[RawArticle]:
+        """Keep only catch-up RawArticles published within `max_age_minutes` (or undated)."""
+        if not articles:
+            return []
+        ref_now = now_utc or datetime.now(timezone.utc)
+        cutoff_sec = max(60.0, float(max_age_minutes) * 60.0)
+        fresh: list[RawArticle] = []
+        for raw in articles:
+            raw_pub = getattr(raw, "publication_date", None)
+            if not raw_pub:
+                fresh.append(raw)
+                continue
+            try:
+                pub_dt = datetime.fromisoformat(str(raw_pub).replace("Z", "+00:00"))
+                if pub_dt.tzinfo is None:
+                    pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                if (ref_now - pub_dt).total_seconds() <= cutoff_sec:
+                    fresh.append(raw)
+            except Exception:
+                fresh.append(raw)
+        return fresh
+
+    async def _fetch_from_source(
+        self,
+        source: BaseSource,
+        *,
+        catchup_mode: bool = False,
+    ) -> list[RawArticle]:
         """Fetch articles from a single source with bounded concurrency and dedicated timeout."""
         timeout_sec = self._get_source_fetch_timeout(source)
+        is_tg_web = (
+            getattr(source, "source_type", "") == "telegram_web"
+            or getattr(source, "name", "") == "TelegramPublicWeb"
+        )
         async with self._source_semaphore:
             try:
-                coro = source.fetch_articles()
+                if catchup_mode and is_tg_web:
+                    try:
+                        coro = source.fetch_articles(max_age_hours=0.25, limit_per_channel=5)
+                    except TypeError:
+                        coro = source.fetch_articles()
+                else:
+                    coro = source.fetch_articles()
                 articles = (
                     await asyncio.wait_for(coro, timeout=timeout_sec)
                     if timeout_sec > 0
                     else await coro
                 )
+                if catchup_mode and isinstance(articles, list):
+                    age_cap_min = 15.0 if is_tg_web else 30.0
+                    articles = self._filter_catchup_articles(articles, max_age_minutes=age_cap_min)
                 await self._db.update_source_status(source.name, success=True)
                 return articles
             except asyncio.TimeoutError:

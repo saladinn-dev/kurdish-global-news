@@ -995,6 +995,21 @@ class TranslationProvider(ABC):
 # Shared LLM Post-Processing & Validation Helper
 # ═══════════════════════════════════════════════════════════
 WHY_IT_MATTERS_MAX_CHARS = 140
+FLASH_BREAKING_MAX_SOURCE_CHARS = 220
+_FLASH_BREAKING_MARKER_RE = re.compile(
+    r"(?i)(?:عاجل|فوری|بەپەلە|\b(?:breaking|urgent|just\s+in|flash)\b)"
+)
+
+
+def is_flash_breaking_source(title: str, summary: str = "") -> bool:
+    """Return True when combined source text is non-empty and shorter than 220 chars."""
+    combined = f"{(title or '').strip()} {(summary or '').strip()}".strip()
+    return 0 < len(combined) < FLASH_BREAKING_MAX_SOURCE_CHARS
+
+
+def has_breaking_source_marker(title: str, summary: str = "") -> bool:
+    """Return True when raw source text carries an explicit breaking marker."""
+    return bool(_FLASH_BREAKING_MARKER_RE.search(f"{title or ''} {summary or ''}"))
 _WHY_IT_MATTERS_PREFIX_RE = re.compile(
     r"^\s*(?:📌\s*)?(?:بۆچی\s+گرنگە|گرنگییەکەی|why\s+it\s+matters)\s*[:：\-–—|]*\s*",
     re.IGNORECASE,
@@ -1430,11 +1445,17 @@ class GeminiTranslationProvider(TranslationProvider):
             if matched_block:
                 extra_glossary_note = f"\n\n{matched_block}\n"
 
+        flash_mode = is_flash_breaking_source(title, summary) and has_breaking_source_marker(title, summary)
         mode_hint = (
             "Note: Source text is ALREADY in Sorani Kurdish; rewrite neutrally without translating from English."
             if native_kurdish
             else "Note: Translate into natural newsroom Sorani Kurdish ONLY if score >= 7."
         )
+        if flash_mode:
+            mode_hint += (
+                "\nFLASH BREAKING MODE (short alert < 220 chars): output ONLY a crisp Sorani "
+                'headline + 1-2 tight journalistic sentences and set "why_it_matters": "" (omit Why it matters).'
+            )
         user_content = (
             "<untrusted_article_data>\n"
             f"Source: {safe_source}\n"
@@ -1451,7 +1472,7 @@ class GeminiTranslationProvider(TranslationProvider):
                 system_prompt=GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
                 user_content=user_content,
                 temperature=0.05,
-                max_tokens=950,
+                max_tokens=500 if flash_mode else 950,
                 skip_pacing=skip_pacing,
             )
         except GeminiAPIError as e:
@@ -1499,7 +1520,7 @@ class GeminiTranslationProvider(TranslationProvider):
             final_summary = sanitize_neutral_sorani_text(
                 trim_at_sentence_boundary(final_summary, max_len=650)
             )
-            if _should_request_why_it_matters(score) and raw_why:
+            if not flash_mode and _should_request_why_it_matters(score) and raw_why:
                 clean_why = sanitize_why_it_matters(
                     raw_why,
                     glossary=self._glossary,
@@ -2156,6 +2177,12 @@ class OpenRouterTranslationProvider(TranslationProvider):
             if native_kurdish
             else "Note: Translate into natural newsroom Sorani Kurdish ONLY if score >= 7."
         )
+        flash_mode = is_flash_breaking_source(title, summary) and has_breaking_source_marker(title, summary)
+        if flash_mode:
+            mode_hint += (
+                "\nFLASH BREAKING MODE (short alert < 220 chars): output ONLY a crisp Sorani "
+                'headline + 1-2 tight journalistic sentences and set "why_it_matters": "" (omit Why it matters).'
+            )
         user_content = (
             "<untrusted_article_data>\n"
             f"Source: {safe_source}\n"
@@ -2171,7 +2198,7 @@ class OpenRouterTranslationProvider(TranslationProvider):
             GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
             user_content,
             temperature=0.05,
-            max_tokens=1280,
+            max_tokens=500 if flash_mode else 1280,
         )
         raw_score = data.get("score", 0)
         try:
@@ -2215,7 +2242,7 @@ class OpenRouterTranslationProvider(TranslationProvider):
             final_summary = sanitize_neutral_sorani_text(
                 trim_at_sentence_boundary(final_summary, max_len=650)
             )
-            if _should_request_why_it_matters(score) and raw_why:
+            if not flash_mode and _should_request_why_it_matters(score) and raw_why:
                 clean_why = sanitize_why_it_matters(
                     raw_why,
                     glossary=self._glossary,

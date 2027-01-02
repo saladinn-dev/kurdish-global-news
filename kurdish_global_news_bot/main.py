@@ -44,6 +44,11 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help="Generate and publish the nightly 24h Kurdish news digest, then exit cleanly.",
     )
     parser.add_argument(
+        "--nightly-digest",
+        action="store_true",
+        help="Generate and publish the 10:00 PM Erbil 5-bullet nightly recap in 1 Gemini call, then exit cleanly.",
+    )
+    parser.add_argument(
         "--morning-briefing",
         action="store_true",
         help="Generate and publish the 8:30 AM Erbil morning briefing + market snapshot, then exit cleanly.",
@@ -139,6 +144,13 @@ async def run_daily_digest(force: bool = False) -> None:
     await engine.run_daily_digest(force=force)
 
 
+async def run_nightly_digest() -> bool:
+    """Generate and publish the 10:00 PM Erbil 5-bullet nightly Sorani digest."""
+    from core.nightly_digest import run_nightly_digest as _exec_nightly_digest
+
+    return await _exec_nightly_digest()
+
+
 async def run_morning_briefing(force: bool = False) -> None:
     """Generate and publish the 8:30 AM Erbil morning briefing + market snapshot."""
     from core.engine import NewsEngine
@@ -184,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         mode_label = "Weekly Analytics Report Mode (--weekly-report)"
     elif args.morning_briefing:
         mode_label = "Morning Briefing Mode (--morning-briefing)"
+    elif args.nightly_digest:
+        mode_label = "Automated Nightly Digest Mode (--nightly-digest)"
     elif args.daily_digest:
         mode_label = "Nightly Digest Mode (--daily-digest)"
     elif args.once:
@@ -223,6 +237,11 @@ def main(argv: list[str] | None = None) -> int:
             logger.info("Running morning briefing mode (force=%s)...", args.force)
             asyncio.run(run_morning_briefing(force=args.force))
             logger.info("Morning briefing run finished cleanly. Exiting with code 0.")
+            return 0
+        if args.nightly_digest:
+            logger.info("Running automated nightly 5-bullet digest...")
+            asyncio.run(run_nightly_digest())
+            logger.info("Nightly digest run finished cleanly. Exiting with code 0.")
             return 0
         if args.daily_digest:
             logger.info("Running nightly digest mode (force=%s)...", args.force)

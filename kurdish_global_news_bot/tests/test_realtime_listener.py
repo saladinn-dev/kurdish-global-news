@@ -326,7 +326,7 @@ def test_news_bot_workflow_yaml_uses_pip_cache_concurrency_and_bounded_realtime(
     assert setup_py["with"]["cache"] == "pip"
 
     run_step = next(s for s in steps if s.get("name") == "Run News Bot Cycle")
-    assert "python main.py --realtime --duration 280" in run_step["run"]
+    assert "python main.py --realtime --duration 295" in run_step["run"]
 
 
 def test_tier1_fast_poll_channel_matching_and_intervals():

@@ -1413,18 +1413,30 @@ class TelegramSource(BaseSource):
                         break
         return articles
 
-    async def fetch_articles(self) -> list[RawArticle]:
+    async def fetch_articles(
+        self,
+        *,
+        max_age_hours: Optional[float] = None,
+        limit_per_channel: Optional[int] = None,
+    ) -> list[RawArticle]:
         """
         Fetch public posts from all configured Telegram channels:
           - When optional Telethon credentials (`TG_API_ID`, `TG_API_HASH`, `TG_SESSION_STRING`)
             are configured, fetches read-only via MTProto (setting lazy `telethon://` video URLs).
           - Automatically falls back to the public `t.me/s/` web scraper when Telethon credentials
             are missing or for any channel that fails / hits `FloodWaitError`.
+          - Optional `max_age_hours` / `limit_per_channel` tighten realtime startup catch-up
+            without changing normal batch mode defaults.
         """
         if not self._channels:
             return []
 
         from sources.telethon_client import fetch_telethon_channels, is_telethon_configured
+
+        eff_max_age_hours = self._max_age_hours if max_age_hours is None else max(0.05, float(max_age_hours))
+        eff_limit_kw: dict[str, Any] = {}
+        if limit_per_channel is not None:
+            eff_limit_kw["limit_per_channel"] = max(1, int(limit_per_channel))
 
         all_articles: list[RawArticle] = []
         web_channels: list[dict[str, str]] = list(self._channels)
@@ -1433,7 +1445,8 @@ class TelegramSource(BaseSource):
             try:
                 telethon_articles, web_channels = await fetch_telethon_channels(
                     self._channels,
-                    max_age_hours=self._max_age_hours,
+                    max_age_hours=eff_max_age_hours,
+                    **eff_limit_kw,
                 )
                 all_articles.extend(telethon_articles)
             except Exception as exc:

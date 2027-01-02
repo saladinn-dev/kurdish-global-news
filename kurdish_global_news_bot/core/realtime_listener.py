@@ -324,7 +324,10 @@ class RealtimeListener:
 
         if isinstance(engine, NewsEngine):
             try:
-                await asyncio.wait_for(engine._discovery_cycle(), timeout=self._catchup_timeout)
+                await asyncio.wait_for(
+                    engine._discovery_cycle(catchup_mode=True),
+                    timeout=self._catchup_timeout,
+                )
                 stats["catchup_ran"] = 1
                 stats["rss_checked"] = 1
             except asyncio.TimeoutError:

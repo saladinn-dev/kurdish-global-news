@@ -2913,7 +2913,21 @@ class ContentFormatter:
         if score < min_score:
             return ""
         from processing.sorani_linter import normalize_numerals_to_ascii
-        from processing.translator import sanitize_why_it_matters
+        from processing.translator import (
+            has_breaking_source_marker,
+            is_flash_breaking_source,
+            sanitize_why_it_matters,
+        )
+
+        # Flash Breaking mode: omit "Why it matters" for short breaking alerts (< 220 source chars)
+        orig_title = getattr(article, "original_title", "") or ""
+        orig_summary = getattr(article, "original_summary", "") or ""
+        if (
+            getattr(article, "is_breaking", False)
+            and is_flash_breaking_source(orig_title, orig_summary)
+            and has_breaking_source_marker(orig_title, orig_summary)
+        ):
+            return ""
 
         clean_why = normalize_numerals_to_ascii(sanitize_why_it_matters(raw_why))
         if not clean_why:

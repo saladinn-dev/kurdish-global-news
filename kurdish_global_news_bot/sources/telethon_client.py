@@ -557,32 +557,16 @@ async def fetch_telethon_channels(
     if not channels:
         return [], []
 
-    api_id, api_hash, session_string = get_telethon_credentials()
-    if not (api_id and api_hash and session_string):
+    dl_client, owns_client, acq_err = await _acquire_download_client(timeout_sec=10.0)
+    if dl_client is None:
+        logger.debug("Telethon fetch skipped (%s); falling back to public t.me/s/ web scraper.", acq_err)
         return [], list(channels)
-
-    try:
-        client = _build_telethon_client(session_string, api_id, api_hash)
-    except Exception as exc:
-        logger.warning(
-            "Telethon unavailable (%s); falling back to public t.me/s/ web scraper.",
-            str(exc)[:140],
-        )
-        return [], list(channels)
+    client = dl_client
 
     all_articles: list[RawArticle] = []
     fallback_channels: list[dict[str, str]] = []
 
     try:
-        await asyncio.wait_for(client.connect(), timeout=10.0)
-        if hasattr(client, "is_user_authorized"):
-            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=5.0)
-            if not authorized:
-                logger.warning(
-                    "Telethon session is not authorized; falling back to public t.me/s/ web scraper."
-                )
-                return [], list(channels)
-
         # Parallel per-channel fetch: sequential reads of 32 channels blew
         # the whole-source timeout and lost every completed channel.
         semaphore = asyncio.Semaphore(8)
@@ -649,10 +633,11 @@ async def fetch_telethon_channels(
             )
         return [], list(channels)
     finally:
-        try:
-            await client.disconnect()
-        except Exception as disc_exc:
-            logger.debug("Telethon disconnect skipped: %s", str(disc_exc)[:120])
+        if owns_client:
+            try:
+                await client.disconnect()
+            except Exception as disc_exc:
+                logger.debug("Telethon disconnect skipped: %s", str(disc_exc)[:120])
 
     logger.info(
         "Telethon MTProto discovered %d posts across %d channels (%d fallback to t.me/s/).",
