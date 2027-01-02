@@ -1295,5 +1295,169 @@ class TestSoraniPurityAndEditorialRelevanceTightening:
             assert "1 to 5" in prompt or "1-5" in prompt
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# 8. Strict Person-Name & Title Fidelity Guard (Mojtaba vs. Ali Khamenei)
+# ═══════════════════════════════════════════════════════════════════════════
+class TestPersonNameFidelityGuard:
+    def test_prompts_enforce_strict_person_name_and_title_fidelity(self):
+        from processing.translator import (
+            GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT,
+            GEMINI_TRANSLATION_SYSTEM_PROMPT,
+        )
+
+        for prompt in (
+            GEMINI_TRANSLATION_SYSTEM_PROMPT,
+            GEMINI_KURDISH_REWRITE_SYSTEM_PROMPT,
+            GEMINI_SINGLE_PASS_EVAL_AND_TRANSLATE_PROMPT,
+        ):
+            assert "Person-Name & Title Fidelity" in prompt or "PERSON-NAME & TITLE FIDELITY" in prompt
+            assert "مجتبی خامنه‌ای" in prompt
+            assert "موجتەبا خامنەیی" in prompt
+            assert "خامنەیی" in prompt
+            assert "عەلی" in prompt
+
+    @pytest.mark.parametrize(
+        "src_text,hallucinated",
+        [
+            ("سخنرانی مجتبی خامنه‌ای درباره امنیت منطقه", "عەلی خامنەیی لەسەر ئاسایشی ناوچەکە قسەی کرد"),
+            ("تصريح سيد مجتبى خامنئي حول التطورات", "عەلی خامەنەیی لێدوانی لەسەر پێشهاتەکان دا"),
+            ("ڕاگەیەندراوی سەید موجتەبا خامنەیی بڵاوکرایەوە", "علی خامنەیی ڕاگەیەندراوێکی بڵاوکردەوە"),
+            ("Mojtaba Khamenei issued a statement on security", "علی خامەنەیی ڕاگەیەندراوێکی بڵاوکردەوە"),
+        ],
+    )
+    def test_mojtaba_source_corrects_hallucinated_ali_khamenei(
+        self, caplog, src_text: str, hallucinated: str
+    ):
+        from processing.sorani_linter import enforce_person_name_grounding
+
+        with caplog.at_level("WARNING", logger="processing.sorani_linter"):
+            fixed, fixes = enforce_person_name_grounding(hallucinated, source_text=src_text)
+        assert "موجتەبا خامنەیی" in fixed
+        assert "عەلی خامنەیی" not in fixed
+        assert "عەلی خامەنەیی" not in fixed
+        assert "علی خامنەیی" not in fixed
+        assert "علی خامەنەیی" not in fixed
+        assert "person_name_grounded:ali_to_mojtaba_khamenei" in fixes
+        assert "[ENTITY GUARD] Corrected hallucinated 'عەلی خامنەیی' -> 'موجتەبا خامنەیی'" in caplog.text
+
+    @pytest.mark.parametrize(
+        "src_text",
+        [
+            "بیانیه خامنه‌ای درباره تحولات اخیر منطقه",
+            "Khamenei commented on regional military developments today.",
+        ],
+    )
+    def test_bare_khamenei_strips_ungrounded_ali(self, caplog, src_text: str):
+        from processing.sorani_linter import enforce_person_name_grounding
+
+        with caplog.at_level("WARNING", logger="processing.sorani_linter"):
+            fixed, fixes = enforce_person_name_grounding(
+                "عەلی خامنەیی، ڕێبەری باڵای ئێران هۆشداریی دا.",
+                source_text=src_text,
+            )
+        assert fixed.startswith("خامنەیی،")
+        assert "عەلی" not in fixed
+        assert "person_name_grounded:stripped_ali_khamenei" in fixes
+        assert "[ENTITY GUARD] Stripped ungrounded first name 'عەلی' before 'خامنەیی'" in caplog.text
+
+    @pytest.mark.parametrize(
+        "src_text",
+        [
+            "سخنرانی علی خامنه‌ای در تهران",
+            "Ali Khamenei addressed officials in Tehran today.",
+            "بيان علي خامنئي بشأن الأوضاع الإقليمية",
+        ],
+    )
+    def test_explicit_ali_khamenei_preserved_unchanged(self, caplog, src_text: str):
+        from processing.sorani_linter import enforce_person_name_grounding
+
+        with caplog.at_level("WARNING", logger="processing.sorani_linter"):
+            fixed, fixes = enforce_person_name_grounding(
+                "عەلی خامنەیی لە تاران وتارێکی پێشکەش کرد.",
+                source_text=src_text,
+            )
+        assert fixed == "عەلی خامنەیی لە تاران وتارێکی پێشکەش کرد."
+        assert fixes == []
+        assert "[ENTITY GUARD]" not in caplog.text
+
+    def test_symmetric_ali_source_corrects_hallucinated_mojtaba_khamenei(self, caplog):
+        from processing.sorani_linter import enforce_person_name_grounding
+
+        with caplog.at_level("WARNING", logger="processing.sorani_linter"):
+            fixed, fixes = enforce_person_name_grounding(
+                "موجتەبا خامەنەیی لەگەڵ بەرپرسانی سەربازی کۆبووەوە.",
+                source_text="Ali Khamenei met with senior military officials in Tehran.",
+            )
+        assert fixed == "عەلی خامنەیی لەگەڵ بەرپرسانی سەربازی کۆبووەوە."
+        assert "person_name_grounded:mojtaba_to_ali_khamenei" in fixes
+        assert "[ENTITY GUARD] Corrected hallucinated 'موجتەبا خامنەیی' -> 'عەلی خامنەیی'" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_single_pass_and_standard_translation_paths_invoke_person_name_guard(self):
+        from processing.translator import GeminiTranslationProvider
+
+        translator = GeminiTranslationProvider(api_key="test-key", base_backoff=0.0)
+        src_title = "گزارش از موضع مجتبی خامنه‌ای درباره امنیت منطقه‌ای"
+        src_summary = (
+            "به گزارش منابع رسمی، سید مجتبی خامنه‌ای در پیامی بر حفظ ثبات و هماهنگی "
+            "نهادهای امنیتی در شرایط حساس کنونی منطقه تأکید کرد."
+        )
+        hallucinated_title = "عەلی خامنەیی هەڵوێستی خۆی لەسەر دۆخی ئەمنیی ناوچەکە ڕاگەیاند"
+        hallucinated_summary = (
+            "بەپێی سەرچاوە فەرمییەکان، عەلی خامەنەیی، ڕێبەری باڵای ئێران، لە پەیامێکدا جەختی "
+            "لە پاراستنی سەقامگیری و هاوئاهەنگیی دامودەزگا ئەمنییەکان لە قۆناغی ئێستادا کردەوە. "
+            "ئەم پەیامە لە کاتێکدایە کە ناوچەکە بە دۆخێکی هەستیاردا تێدەپەڕێت."
+        )
+
+        # 1. Standard translation path (translate_article)
+        translator._client.generate_json = AsyncMock(
+            return_value={
+                "title": hallucinated_title,
+                "summary": hallucinated_summary,
+                "event_key": "mojtaba_khamenei_security_statement",
+                "event_entities": ["iran", "mojtaba_khamenei", "security"],
+            }
+        )
+        std_title, std_summary = await translator.translate_article(
+            title=src_title,
+            summary=src_summary,
+        )
+        assert "موجتەبا خامنەیی" in std_title
+        assert "موجتەبا خامنەیی" in std_summary
+        assert "عەلی خامنەیی" not in std_title
+        assert "عەلی خامنەیی" not in std_summary
+        assert "عەلی خامەنەیی" not in std_summary
+
+        # 2. Single-pass realtime path (evaluate_and_translate_article)
+        translator._client.generate_json = AsyncMock(
+            return_value={
+                "score": 8.5,
+                "is_breaking": False,
+                "category": "politics_world",
+                "region": "middle_east",
+                "event_key": "mojtaba_khamenei_security_statement",
+                "event_entities": ["iran", "mojtaba_khamenei", "security"],
+                "update_type": "official_response",
+                "reason": "Official regional security statement.",
+                "title": hallucinated_title,
+                "summary": hallucinated_summary,
+                "why_it_matters": "ئەم لێدوانەی عەلی خامنەیی ئاراستەی ئەمنیی ئێران دیاری دەکات.",
+            }
+        )
+        sp_result = await translator.evaluate_and_translate_article(
+            title=src_title,
+            summary=src_summary,
+            source_name="IRNA",
+        )
+        assert "موجتەبا خامنەیی" in sp_result["translated_title"]
+        assert "موجتەبا خامنەیی" in sp_result["translated_summary"]
+        assert "عەلی خامنەیی" not in sp_result["translated_title"]
+        assert "عەلی خامنەیی" not in sp_result["translated_summary"]
+        assert "عەلی خامەنەیی" not in sp_result["translated_summary"]
+        assert "موجتەبا خامنەیی" in sp_result["why_it_matters"]
+        assert "عەلی خامنەیی" not in sp_result["why_it_matters"]
+
+
+
 
 

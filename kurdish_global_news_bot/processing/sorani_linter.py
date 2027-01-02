@@ -1114,6 +1114,68 @@ def strip_hallucinated_headline_countries(
     return (work if work.strip() else translated_title), stripped_countries
 
 
+# Person-name grounding guard against LLM parametric-memory substitutions (e.g., Mojtaba vs. Ali Khamenei)
+_SRC_ALI_NAME_RE = re.compile(
+    r"(?i)(?:\bali\b|"
+    rf"{_BOUNDARY_LEFT}(?:علی|علي|عەلی|عەلى){_BOUNDARY_RIGHT})"
+)
+_SRC_MOJTABA_NAME_RE = re.compile(
+    r"(?i)(?:\bmojtaba\b|"
+    rf"{_BOUNDARY_LEFT}(?:مجتبی|مجتبى|موجتەبا|موجتبا|موجتەبای|مجتبای){_BOUNDARY_RIGHT})"
+)
+_KHAMENEI_SURNAME_PAT = r"خام(?:ەنەیی|نەیی|ەنەیى|نەیى|ەنەئی|نەئی|ەنه‌ای|نه‌ای|ەنئي|نئي)"
+_OUT_ALI_KHAMENEI_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:عەل[یي]|عل[یي])[\s\u200c]+{_KHAMENEI_SURNAME_PAT}"
+)
+_OUT_MOJTABA_KHAMENEI_RE = re.compile(
+    rf"{_BOUNDARY_LEFT}(?:موجتەبا|موجتبا|مجتب[یى])[\s\u200c]+{_KHAMENEI_SURNAME_PAT}"
+)
+
+
+def enforce_person_name_grounding(
+    text: str,
+    *,
+    source_text: str = "",
+) -> tuple[str, list[str]]:
+    """
+    Deterministic pre-publish person-name guard preventing LLM parametric-memory
+    substitutions between `موجتەبا خامنەیی` (Mojtaba Khamenei), `عەلی خامنەیی`
+    (Ali Khamenei), and bare `خامنەیی` (Khamenei).
+
+    Returns `(corrected_text, fixes_applied)`. No-op when `source_text` is empty.
+    """
+    if not text or not text.strip() or not (source_text or "").strip():
+        return text or "", []
+
+    has_src_ali = bool(_SRC_ALI_NAME_RE.search(source_text))
+    has_src_mojtaba = bool(_SRC_MOJTABA_NAME_RE.search(source_text))
+    work = text
+    fixes: list[str] = []
+
+    if not has_src_ali and _OUT_ALI_KHAMENEI_RE.search(work):
+        if has_src_mojtaba:
+            work = _OUT_ALI_KHAMENEI_RE.sub("موجتەبا خامنەیی", work)
+            fixes.append("person_name_grounded:ali_to_mojtaba_khamenei")
+            logger.warning(
+                "[ENTITY GUARD] Corrected hallucinated 'عەلی خامنەیی' -> 'موجتەبا خامنەیی'"
+            )
+        else:
+            work = _OUT_ALI_KHAMENEI_RE.sub("خامنەیی", work)
+            fixes.append("person_name_grounded:stripped_ali_khamenei")
+            logger.warning(
+                "[ENTITY GUARD] Stripped ungrounded first name 'عەلی' before 'خامنەیی'"
+            )
+
+    if has_src_ali and not has_src_mojtaba and _OUT_MOJTABA_KHAMENEI_RE.search(work):
+        work = _OUT_MOJTABA_KHAMENEI_RE.sub("عەلی خامنەیی", work)
+        fixes.append("person_name_grounded:mojtaba_to_ali_khamenei")
+        logger.warning(
+            "[ENTITY GUARD] Corrected hallucinated 'موجتەبا خامنەیی' -> 'عەلی خامنەیی'"
+        )
+
+    return work, fixes
+
+
 def _protect_urls(text: str) -> tuple[str, list[str]]:
     urls: list[str] = []
 
@@ -1521,6 +1583,18 @@ def lint_sorani_article(
                 c_key,
                 clean_title[:80],
             )
+
+    if combined_src:
+        if clean_title:
+            clean_title, title_name_fixes = enforce_person_name_grounding(
+                clean_title, source_text=combined_src
+            )
+            all_fixes.extend(title_name_fixes)
+        if clean_summary:
+            clean_summary, summary_name_fixes = enforce_person_name_grounding(
+                clean_summary, source_text=combined_src
+            )
+            all_fixes.extend(summary_name_fixes)
 
     post_t_leak, post_t_markers = detect_untranslated_persian_arabic(clean_title)
     post_s_leak, post_s_markers = detect_untranslated_persian_arabic(clean_summary)
