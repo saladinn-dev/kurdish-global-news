@@ -1030,26 +1030,46 @@ async def test_8_articles_per_cycle_and_60_global_articles_per_24h(tmp_path, mon
         assert res_61["admitted"] is False
         assert res_61["reason"] == "daily_global_cap_reached"
 
-        # 3) Critical breaking global post (is_breaking=True, score>=9.0) bypasses soft 60/day cap
+        # 3) Unconditional exemption: breaking / score>=8.5 / Middle East (score>=7.5) NEVER hit a ceiling
         assert can_admit_global_post(
-            published_global_24h=60,
-            total_published_24h=610,
+            published_global_24h=150,
+            total_published_24h=160,
             is_breaking=True,
             importance_score=9.0,
+            region="global",
+            text="ئێران دەڵێت 300 هێرشمان کردە سەر ئیسرائیل",
         ) is True
+        assert can_admit_global_post(
+            published_global_24h=150,
+            total_published_24h=160,
+            is_breaking=False,
+            importance_score=8.5,
+            region="global",
+        ) is True
+        assert can_admit_global_post(
+            published_global_24h=150,
+            total_published_24h=160,
+            is_breaking=False,
+            importance_score=7.5,
+            region="global",
+            text="هێرشی مووشەکی بۆ سەر بنکەیەک لە ئێران و ئیسرائیل",
+        ) is True
+        # Routine non-breaking global story (score=7.5) still respects the 60/day cap
+        assert can_admit_global_post(
+            published_global_24h=60,
+            total_published_24h=700,
+            is_breaking=False,
+            importance_score=7.5,
+            region="global",
+            text="Regional trade talks held in Tokyo today",
+        ) is False
         res_breaking = await db.reserve_global_slot(
             canonical_url="https://t.me/disclosetv/20062",
             owner_token="worker:test60",
             batch_id="batch-62",
-            max_daily_global=config.MAX_GLOBAL_BREAKING_POSTS_PER_DAY,
+            max_daily_global=999_999,
         )
         assert res_breaking["admitted"] is True
-        assert can_admit_global_post(
-            published_global_24h=120,
-            total_published_24h=1300,
-            is_breaking=True,
-            importance_score=9.5,
-        ) is False
     finally:
         await db.close()
 
@@ -1067,7 +1087,7 @@ async def test_pipeline_critical_breaking_global_bypasses_soft_daily_global_cap(
         return_value={
             "admitted": False,
             "state": "REJECTED",
-            "published_global_24h": 60,
+            "published_global_24h": 150,
             "reason": "daily_global_cap_reached",
         }
     )
@@ -1083,16 +1103,16 @@ async def test_pipeline_critical_breaking_global_bypasses_soft_daily_global_cap(
         metrics=MagicMock(),
     )
     monkeypatch.setattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)
-    monkeypatch.setattr(config, "MAX_GLOBAL_BREAKING_POSTS_PER_DAY", 120)
 
+    # 1) Breaking Middle East war story (even with 150+ posts already published today!) -> NEVER deferred
     art = Article(
         id=135123,
-        original_url="https://reuters.com/world/major-missile-strike",
-        canonical_url="https://reuters.com/world/major-missile-strike",
-        original_title="BREAKING: Major missile strike hits strategic base",
-        original_summary="Official defense sources confirmed missile strikes hit a major airbase tonight.",
-        translated_title="هێرشێکی مووشەکیی گەورە کرایە سەر بنکەیەکی ستراتیژی",
-        translated_summary="سەرچاوە فەرمییەکانی بەرگری پشتڕاستیان کردەوە کە هێرشی مووشەکی بنکەیەکی سەربازیی کردووەتە ئامانج.",
+        original_url="https://reuters.com/world/iran-israel-300-strikes",
+        canonical_url="https://reuters.com/world/iran-israel-300-strikes",
+        original_title="BREAKING: Iran says it launched 300 strikes against Israel",
+        original_summary="Official defense sources confirmed 300 strikes targeted sites inside Israel.",
+        translated_title="ئێران دەڵێت 300 هێرشمان کردە سەر ئیسرائیل",
+        translated_summary="سەرچاوە فەرمییەکانی بەرگری پشتڕاستیان کردەوە کە 300 هێرش کراوەتە سەر ئامانجەکان لە ئیسرائیل.",
         source_name="Reuters",
         category="military_conflict",
         region="global",
@@ -1106,24 +1126,24 @@ async def test_pipeline_critical_breaking_global_bypasses_soft_daily_global_cap(
     with patch("tg_bot.admin_control.is_bot_paused", new=AsyncMock(return_value=False)):
         published = await pipeline._publish_immediately_inner(art)
     assert published is True
-    assert mock_db.reserve_global_slot.call_args.kwargs["max_daily_global"] == 120
+    assert mock_db.reserve_global_slot.call_args.kwargs["max_daily_global"] == 999_999
     mock_pub.publish_article.assert_awaited_once()
 
-    # Non-breaking global post (score=8.0) MUST still be deferred at the soft cap of 60
+    # 2) Routine non-breaking non-ME global story (score=7.5) -> STILL deferred at 60/day cap
     mock_pub.publish_article.reset_mock()
     mock_db.reserve_global_slot.reset_mock()
     normal_art = Article(
         id=135120,
-        original_url="https://reuters.com/world/energy-summit",
-        canonical_url="https://reuters.com/world/energy-summit",
-        original_title="Global energy ministers hold summit on supply routes",
-        original_summary="Ministers from several nations met today to discuss energy security frameworks.",
-        translated_title="وەزیرانی وزەی جیهان سەبارەت بە ڕێڕەوەکانی دابینکردن کۆبوونەوە",
-        translated_summary="وەزیرانی چەندین وڵات ئەمڕۆ بۆ تاوتوێکردنی ئاسایشی وزە کۆبوونەوە.",
+        original_url="https://reuters.com/world/japan-trade-summit",
+        canonical_url="https://reuters.com/world/japan-trade-summit",
+        original_title="Trade ministers in Tokyo discuss regional shipping tariffs",
+        original_summary="Officials met in Tokyo to negotiate routine maritime trade rules in East Asia.",
+        translated_title="وەزیرانی بازرگانی لە تۆکیۆ گفتوگۆیان لەسەر باجی دەریایی کرد",
+        translated_summary="بەرپرسان لە تۆکیۆ بۆ دانوستاندن لەسەر ڕێساکانی بازرگانیی دەریایی لە ڕۆژهەڵاتی ئاسیا کۆبوونەوە.",
         source_name="Reuters",
         category="politics_world",
         region="global",
-        importance_score=8.0,
+        importance_score=7.5,
         is_breaking=False,
         publication_date=datetime.now(timezone.utc).isoformat(),
         status=ArticleStatus.READY_TO_PUBLISH,

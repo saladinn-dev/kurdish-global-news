@@ -165,6 +165,52 @@ def compute_cycle_search_cap(
     return per_cycle_cap
 
 
+_MIDDLE_EAST_EXEMPTION_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:iran|iranian|tehran|irgc|israel|israeli|idf|tel\s+aviv|netanyahu|"
+    r"iraq|iraqi|baghdad|kurdistan|erbil|sulaymaniyah|duhok|kirkuk|halabja|krg|peshmerga|"
+    r"lebanon|lebanese|beirut|hezbollah|syria|syrian|damascus|yemen|yemeni|sanaa|houthi|"
+    r"palestine|palestinian|gaza|west\s+bank|hamas|"
+    r"saudi|riyadh|uae|emirates|dubai|abu\s+dhabi|qatar|doha|kuwait|bahrain|manama|oman|muscat|gulf|hormuz)\b|"
+    r"ئێران|تاران|ئیسرائیل|سوپای\s+ئیسرائیل|تەلئەبیب|عێراق|بەغدا|کوردستان|هەولێر|سلێمانی|دهۆک|کەرکوو?ک|هەڵەبجە|پێشمەرگە|"
+    r"لوبنان|بەیروت|حیزبوڵڵا|حزبوڵڵا|سووریا|سوریا|دیمەشق|یەمەن|سەنعا|حووسی|حوسی|"
+    r"فەلەستین|غەززە|غەزە|کەناری\s+ڕۆژئاوا|حەماس|"
+    r"سعوودیە|سعودیە|ئیمارات|قەتەر|کوەیت|کوێت|بەحرەین|عومان|کەنداو|"
+    r"إيران|ايران|طهران|إسرائيل|اسرائيل|العراق|بغداد|كردستان|أربيل|لبنان|بيروت|حزب\s+الله|"
+    r"سوريا|دمشق|اليمن|صنعاء|الحوثي|فلسطين|غزة|حماس|السعودية|الإمارات|قطر|الكويت|البحرين|عمان|الخليج"
+    r")"
+)
+
+
+def is_exempt_from_daily_global_cap(
+    *,
+    is_breaking: bool = False,
+    importance_score: float = 0.0,
+    region: str = "",
+    text: str = "",
+) -> bool:
+    """
+    Unconditionally exempt stories from `daily_global_cap_reached` (NO emergency ceiling) when:
+      (a) `is_breaking=True` (any breaking news alert), OR
+      (b) `importance_score >= 8.5` (high-importance alert), OR
+      (c) Middle East security/war/breaking story (`region == "middle_east"` or mentions
+          Iran, Israel, Iraq, Kurdistan, Lebanon, Syria, Yemen, Palestine/Gaza, or Gulf states)
+          with `importance_score >= 7.5`.
+    """
+    if is_breaking:
+        return True
+    score = float(importance_score or 0.0)
+    if score >= 8.5:
+        return True
+    reg = (region or "").strip().lower()
+    if score >= 7.5 and (
+        reg in ("middle_east", "kurdistan_bashur")
+        or (bool(text) and bool(_MIDDLE_EAST_EXEMPTION_RE.search(text)))
+    ):
+        return True
+    return False
+
+
 def can_admit_global_post(
     published_global_24h: int,
     total_published_24h: Optional[int] = None,
@@ -173,33 +219,38 @@ def can_admit_global_post(
     *,
     is_breaking: bool = False,
     importance_score: float = 0.0,
+    region: str = "",
+    text: str = "",
 ) -> bool:
     """
-    Enforce 90/10 Middle East vs Global geographic control:
+    Enforce 90/10 Middle East vs Global geographic control for routine non-breaking global stories:
       1. Batch cap: batch_global_selected < MAX_GLOBAL_POSTS_PER_BATCH (1)
       2. Daily integer cap: (published_global_24h + active_reservations + batch_global_selected + 1) <= MAX_GLOBAL_POSTS_PER_DAY (60)
-         (critical breaking global stories with `is_breaking=True` and `importance_score >= 9.0`
-          bypass the soft cap up to `MAX_GLOBAL_BREAKING_POSTS_PER_DAY`, default 120).
       3. Rolling 24h 90/10 ratio: 10 * projected_global <= projected_total
-         (enforced when total_published_24h is provided and not a critical breaking override)
+         (enforced when total_published_24h is provided)
+    Breaking alerts, high-importance alerts (score >= 8.5), and Middle East security/war stories
+    (score >= 7.5) are unconditionally exempt from the daily global cap and ratio check.
     """
     max_batch_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_BATCH", 1))
     soft_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60))
-    is_critical_breaking = bool(is_breaking and float(importance_score or 0.0) >= 9.0)
-    max_daily_global = (
-        max(soft_daily_global, int(getattr(config, "MAX_GLOBAL_BREAKING_POSTS_PER_DAY", 120)))
-        if is_critical_breaking
-        else soft_daily_global
+    exempt = is_exempt_from_daily_global_cap(
+        is_breaking=is_breaking,
+        importance_score=importance_score,
+        region=region,
+        text=text,
     )
 
     if int(batch_global_selected) >= max_batch_global:
         return False
 
+    if exempt:
+        return True
+
     projected_global = int(published_global_24h) + int(active_reservations) + int(batch_global_selected) + 1
-    if projected_global > max_daily_global:
+    if projected_global > soft_daily_global:
         return False
 
-    if total_published_24h is not None and not is_critical_breaking:
+    if total_published_24h is not None:
         projected_total = int(total_published_24h) + int(active_reservations) + int(batch_global_selected) + 1
         if 10 * projected_global > projected_total:
             return False

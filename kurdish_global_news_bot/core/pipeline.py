@@ -1962,14 +1962,26 @@ class ArticlePipeline:
 
         try:
             if require_global_guard:
-                is_critical_global_breaking = bool(
-                    getattr(article, "is_breaking", False)
-                    and float(getattr(article, "importance_score", 0.0) or 0.0) >= 9.0
+                from core.balancer import is_exempt_from_daily_global_cap
+
+                art_score = float(getattr(article, "importance_score", 0.0) or 0.0)
+                art_breaking = bool(getattr(article, "is_breaking", False))
+                art_region = str(getattr(article, "region", "") or "")
+                art_text = " ".join(
+                    p
+                    for p in (
+                        getattr(article, "original_title", "") or "",
+                        getattr(article, "original_summary", "") or "",
+                        getattr(article, "translated_title", "") or "",
+                        getattr(article, "translated_summary", "") or "",
+                    )
+                    if p
                 )
-                soft_daily_global_cap = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60))
-                emergency_global_cap = max(
-                    soft_daily_global_cap,
-                    int(getattr(config, "MAX_GLOBAL_BREAKING_POSTS_PER_DAY", 120)),
+                exempt_from_daily_cap = is_exempt_from_daily_global_cap(
+                    is_breaking=art_breaking,
+                    importance_score=art_score,
+                    region=art_region,
+                    text=art_text,
                 )
                 if not reservation_id:
                     reserve_kwargs: dict[str, Any] = {
@@ -1980,8 +1992,9 @@ class ArticlePipeline:
                         "lease_seconds": lease_seconds,
                         "url_hash": getattr(article, "url_hash", "") or "",
                     }
-                    if is_critical_global_breaking:
-                        reserve_kwargs["max_daily_global"] = emergency_global_cap
+                    if exempt_from_daily_cap:
+                        # Unconditional exemption from daily_global_cap_reached (no ceiling)
+                        reserve_kwargs["max_daily_global"] = 999_999
                     try:
                         try:
                             reserve_res = await self._db.reserve_global_slot(**reserve_kwargs)
@@ -1997,18 +2010,13 @@ class ArticlePipeline:
 
                     if not isinstance(reserve_res, dict) or not reserve_res.get("admitted"):
                         reason = reserve_res.get("reason", "denied") if isinstance(reserve_res, dict) else "invalid_response"
-                        pub_g = int(reserve_res.get("published_global_24h", 0) or 0) if isinstance(reserve_res, dict) else 0
-                        if (
-                            is_critical_global_breaking
-                            and reason == "daily_global_cap_reached"
-                            and pub_g < emergency_global_cap
-                        ):
+                        if exempt_from_daily_cap and reason == "daily_global_cap_reached":
                             logger.warning(
-                                "[GLOBAL GUARD] Bypassing soft daily_global_cap_reached for critical breaking Global article %s (score=%.1f, pub_24h=%d, emergency_cap=%d).",
+                                "[GLOBAL GUARD] Unconditionally bypassing daily_global_cap_reached for exempt article %s (breaking=%s, score=%.1f, region=%s).",
                                 article_id,
-                                float(getattr(article, "importance_score", 0.0) or 0.0),
-                                pub_g,
-                                emergency_global_cap,
+                                art_breaking,
+                                art_score,
+                                art_region,
                             )
                             require_global_guard = False
                         else:
