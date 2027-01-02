@@ -1458,6 +1458,49 @@ class TestPersonNameFidelityGuard:
         assert "عەلی خامنەیی" not in sp_result["why_it_matters"]
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# 9. Zero-LLM Local Pre-Filter for Routine Domestic Admin Spam (With Safety Bypass)
+# ═══════════════════════════════════════════════════════════════════════════
+class TestDomesticAdminSpamPrefilter:
+    @pytest.mark.parametrize(
+        "title,summary",
+        [
+            ("فعالیت مدارس خوزستان تا سه‌شنبه غیرحضوری شد", "آموزش مجازی مدارس در نوبت صبح و عصر."),
+            ("فعالیت ادارات لرستان به روال عادی بازمی‌گردد", "ساعت کاری ادارات مطابق برنامه اعلام شد."),
+            ("مسیرهای جایگزین آزادراه تهران-شمال اعلام شد", "محدودیت ترافیکی تا پایان روز ادامه دارد."),
+            ("لغو امتحانات داخلی و تعطیل شدن مدارس به دلیل برودت هوا", "بازگشایی ادارات با تاخیر انجام می‌شود."),
+        ],
+    )
+    def test_local_prefilter_rejects_domestic_admin_spam_zero_llm(self, title: str, summary: str):
+        art = _make_article(
+            title=title,
+            summary=summary,
+            source_name="IRNA",
+            url="https://t.me/IRNA_1313/9901",
+        )
+        assert check_blocked_topic(art) is not None
+
+    @pytest.mark.parametrize(
+        "title,summary",
+        [
+            ("تعطیلی مدارس پس از حمله موشکی و انفجار در نزدیکی مدرسه", "گزارش از زخمی شدن چند نفر."),
+            ("Missile strike near school forces classes online", "Explosion damaged nearby buildings."),
+            ("محدودیت ترافیکی پس از هێرش و تەقینەوە لە نزیک قوتابخانە", "هێزە ئەمنییەکان ناوچەکەیان گەمارۆ دا."),
+        ],
+    )
+    def test_local_prefilter_safety_bypass_keeps_conflict_events_near_schools(
+        self, title: str, summary: str
+    ):
+        art = _make_article(
+            title=title,
+            summary=summary,
+            source_name="IRNA",
+            url="https://t.me/IRNA_1313/9902",
+        )
+        assert check_blocked_topic(art) is None
+
+
+
 
 
 

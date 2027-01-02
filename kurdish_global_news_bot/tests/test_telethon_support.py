@@ -305,6 +305,77 @@ class TestTelethonLazyDownloadAndPublishCleanup:
         fake_client.download_media.assert_not_awaited()
         fake_client.disconnect.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_lazy_telethon_download_reuses_connected_client_and_falls_back_when_disconnected(
+        self, monkeypatch, tmp_path
+    ):
+        from sources.telethon_client import (
+            download_telethon_photo_to_temp,
+            register_live_telethon_client,
+        )
+
+        monkeypatch.setattr(config, "TG_API_ID", 123456)
+        monkeypatch.setattr(config, "TG_API_HASH", "deadbeefhash")
+        monkeypatch.setattr(config, "TG_SESSION_STRING", "valid_session_string")
+
+        vid_msg = _fake_tg_message(55010, "Live video", video_size=1024)
+        photo_msg = _fake_tg_message(55011, "Live photo")
+        photo_msg.photo = SimpleNamespace(id=999)
+
+        async def _fake_dl(_target, file=None):
+            out = Path(file)
+            out.write_bytes(b"\x00" * 512)
+            return str(out)
+
+        live_client = MagicMock()
+        live_client.is_connected = MagicMock(return_value=True)
+        live_client.connect = AsyncMock()
+        live_client.disconnect = AsyncMock()
+        live_client.is_user_authorized = AsyncMock(return_value=True)
+        live_client.get_messages = AsyncMock(side_effect=[vid_msg, photo_msg])
+        live_client.download_media = AsyncMock(side_effect=_fake_dl)
+
+        fallback_client = MagicMock()
+        fallback_client.is_connected = MagicMock(return_value=True)
+        fallback_client.connect = AsyncMock()
+        fallback_client.disconnect = AsyncMock()
+        fallback_client.is_user_authorized = AsyncMock(return_value=True)
+        fallback_client.get_messages = AsyncMock(return_value=vid_msg)
+        fallback_client.download_media = AsyncMock(side_effect=_fake_dl)
+
+        try:
+            # 1. Connected live client MUST be reused with zero connect/disconnect calls
+            register_live_telethon_client(live_client)
+            with patch(
+                "sources.telethon_client._build_telethon_client",
+                return_value=fallback_client,
+            ) as mock_build:
+                v_path, v_err = await download_telethon_video_to_temp("telethon://clashreport/55010")
+                p_path, p_err = await download_telethon_photo_to_temp("telethon://clashreport/55011")
+                assert v_path is not None and v_err == ""
+                assert p_path is not None and p_err == ""
+                v_path.unlink(missing_ok=True)
+                p_path.unlink(missing_ok=True)
+                mock_build.assert_not_called()
+                live_client.connect.assert_not_awaited()
+                live_client.disconnect.assert_not_awaited()
+
+            # 2. Disconnected live client MUST fall back cleanly to a short-lived client
+            live_client.is_connected.return_value = False
+            with patch(
+                "sources.telethon_client._build_telethon_client",
+                return_value=fallback_client,
+            ) as mock_build:
+                fb_path, fb_err = await download_telethon_video_to_temp("telethon://clashreport/55010")
+                assert fb_path is not None and fb_err == ""
+                fb_path.unlink(missing_ok=True)
+                mock_build.assert_called_once()
+                fallback_client.connect.assert_awaited_once()
+                fallback_client.disconnect.assert_awaited_once()
+        finally:
+            register_live_telethon_client(None)
+
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 3. Missing TG_SESSION_STRING & FloodWaitError -> Seamless t.me/s/ Fallback

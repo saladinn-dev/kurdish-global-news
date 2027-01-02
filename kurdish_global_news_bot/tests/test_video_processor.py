@@ -111,11 +111,13 @@ class TestVideoProcessor:
         assert "h='ow'" in filter_str
         assert "overlay=x=W-w-W*0.035:y=W*0.035" in filter_str
         assert "libx264" in cmd
-        assert "veryfast" in cmd
+        assert cmd[cmd.index("-preset") + 1] == "ultrafast"
+        assert cmd[cmd.index("-crf") + 1] == "24"
+        assert cmd[cmd.index("-threads") + 1] == "0"
         assert "yuv420p" in cmd
         assert "+faststart" in cmd
         assert "0:a?" in cmd
-        assert "aac" in cmd
+        assert cmd[cmd.index("-c:a") + 1] == "copy"
 
     def test_build_ffmpeg_watermark_command_locks_strict_1_to_1_square_when_logo_size_given(self):
         sq = compute_square_logo_size(1280, 720)

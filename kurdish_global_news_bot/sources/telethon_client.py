@@ -29,6 +29,89 @@ TELETHON_VIDEO_SCHEME = "telethon://"
 _VALID_TG_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,64}$")
 DEFAULT_CHANNEL_FETCH_LIMIT = 25
 
+# Active connected realtime Telethon client registered by RealtimeListener so lazy
+# `telethon://` media downloads reuse the live MTProto session instead of reconnecting.
+_LIVE_TELETHON_CLIENT: Optional[Any] = None
+
+
+def register_live_telethon_client(client: Optional[Any]) -> None:
+    """Register (or clear with None) the active connected realtime Telethon client."""
+    global _LIVE_TELETHON_CLIENT
+    _LIVE_TELETHON_CLIENT = client
+
+
+def get_live_telethon_client() -> Optional[Any]:
+    """Return the currently registered realtime Telethon client, if any."""
+    return _LIVE_TELETHON_CLIENT
+
+
+def _is_telethon_client_connected(client: Any) -> bool:
+    if client is None:
+        return False
+    is_conn = getattr(client, "is_connected", None)
+    if callable(is_conn):
+        try:
+            return bool(is_conn())
+        except Exception:
+            return False
+    if isinstance(is_conn, bool):
+        return is_conn
+    return True
+
+
+async def _acquire_download_client(
+    *,
+    timeout_sec: float,
+    explicit_client: Optional[Any] = None,
+) -> tuple[Optional[Any], bool, str]:
+    """
+    Return `(client, owns_client, error_reason)` for lazy `telethon://` downloads.
+    Reuses `explicit_client` or the registered live realtime client when connected
+    (`owns_client=False`, avoiding MTProto connect/disconnect overhead). Falls back to
+    a short-lived client (`owns_client=True`) when no live client is connected.
+    """
+    candidate = explicit_client if explicit_client is not None else _LIVE_TELETHON_CLIENT
+    if candidate is not None and _is_telethon_client_connected(candidate):
+        logger.debug("[TELETHON] Reusing live connected MTProto client for lazy media download.")
+        return candidate, False, ""
+
+    api_id, api_hash, session_string = get_telethon_credentials()
+    if not (api_id and api_hash and session_string):
+        return None, False, "telethon_credentials_missing"
+
+    try:
+        client = _build_telethon_client(session_string, api_id, api_hash)
+    except Exception as exc:
+        return None, False, f"telethon_client_init_error:{str(exc)[:120]}"
+
+    try:
+        await asyncio.wait_for(client.connect(), timeout=min(20.0, timeout_sec))
+        if hasattr(client, "is_user_authorized"):
+            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=15.0)
+            if not authorized:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+                return None, False, "telethon_session_unauthorized"
+    except asyncio.TimeoutError:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return None, False, f"telethon_download_timeout:{min(20.0, timeout_sec)}s"
+    except Exception as exc:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        flood_secs = _is_flood_wait_error(exc)
+        if flood_secs is not None:
+            return None, False, f"telethon_flood_wait:{flood_secs}s"
+        return None, False, f"telethon_download_error:{type(exc).__name__}:{str(exc)[:120]}"
+
+    return client, True, ""
+
 
 def get_telethon_credentials() -> tuple[Optional[int], str, str]:
     """Read optional `(TG_API_ID, TG_API_HASH, TG_SESSION_STRING)` from `config`."""
@@ -598,10 +681,12 @@ async def download_telethon_media_group_to_temp(
     max_video_bytes: Optional[int] = None,
     max_photo_bytes: Optional[int] = None,
     timeout_sec: float = 120.0,
+    client: Optional[Any] = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """
     Lazily download a batch of `telethon://<channel>/<msg_id>` album items (photos and/or videos)
-    using ONE shared Telethon client session right before `send_media_group`.
+    reusing the live connected Telethon client when available (falling back to ONE short-lived
+    client session otherwise).
 
     Returns `(downloaded_items, error_reason)` where each entry in `downloaded_items` is:
       `{"type": "photo"|"video", "url": str, "path": Path}`
@@ -609,10 +694,6 @@ async def download_telethon_media_group_to_temp(
     """
     if not items:
         return [], "empty_media_group"
-
-    api_id, api_hash, session_string = get_telethon_credentials()
-    if not (api_id and api_hash and session_string):
-        return [], "telethon_credentials_missing"
 
     eff_max_vid = get_max_telethon_video_bytes() if max_video_bytes is None else max(1, int(max_video_bytes))
     eff_max_photo = (
@@ -642,23 +723,18 @@ async def download_telethon_media_group_to_temp(
     if not parsed_entries:
         return [], "no_valid_telethon_album_uris"
 
-    try:
-        client = _build_telethon_client(session_string, api_id, api_hash)
-    except Exception as exc:
-        return [], f"telethon_client_init_error:{str(exc)[:120]}"
+    dl_client, owns_client, acq_err = await _acquire_download_client(
+        timeout_sec=timeout_sec, explicit_client=client
+    )
+    if dl_client is None:
+        return [], acq_err
 
     downloaded: list[dict[str, Any]] = []
     try:
-        await asyncio.wait_for(client.connect(), timeout=min(20.0, timeout_sec))
-        if hasattr(client, "is_user_authorized"):
-            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=15.0)
-            if not authorized:
-                return [], "telethon_session_unauthorized"
-
         fetched_msgs: dict[tuple[str, int], Any] = {}
         for uname, msg_ids in ids_by_channel.items():
             raw_res = await asyncio.wait_for(
-                client.get_messages(uname, ids=msg_ids if len(msg_ids) > 1 else msg_ids[0]),
+                dl_client.get_messages(uname, ids=msg_ids if len(msg_ids) > 1 else msg_ids[0]),
                 timeout=min(30.0, timeout_sec),
             )
             msg_list = raw_res if isinstance(raw_res, list) else ([raw_res] if raw_res is not None else [])
@@ -697,7 +773,7 @@ async def download_telethon_media_group_to_temp(
             try:
                 tmp_path = await asyncio.to_thread(_create_telethon_temp_media, m_type)
                 dl_res = await asyncio.wait_for(
-                    client.download_media(msg, file=str(tmp_path)),
+                    dl_client.download_media(msg, file=str(tmp_path)),
                     timeout=timeout_sec,
                 )
                 resolved_path = Path(dl_res) if dl_res else tmp_path
@@ -749,10 +825,11 @@ async def download_telethon_media_group_to_temp(
             return downloaded, f"telethon_flood_wait:{flood_secs}s"
         return downloaded, f"telethon_album_error:{type(exc).__name__}:{str(exc)[:120]}"
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if owns_client:
+            try:
+                await dl_client.disconnect()
+            except Exception:
+                pass
 
 
 def _create_telethon_temp_photo() -> Path:
@@ -765,11 +842,13 @@ async def download_telethon_photo_to_temp(
     *,
     max_bytes: Optional[int] = None,
     timeout_sec: float = 45.0,
+    client: Optional[Any] = None,
 ) -> tuple[Optional[Path], str]:
     """
     Lazily download ONE single Telegram photo (direct `msg.photo`, image document, or
     webpage preview photo) referenced by `telethon://<channel>/<msg_id>` to a temporary
-    `.jpg` file right before building a branded news card.
+    `.jpg` file right before building a branded news card. Reuses the live connected
+    realtime Telethon client when available.
 
     Returns `(temp_path, "")` on success, or `(None, exact_failure_reason)` on failure.
     The caller MUST delete `temp_path` in a `finally:` block.
@@ -779,28 +858,19 @@ async def download_telethon_photo_to_temp(
         return None, "invalid_telethon_photo_url"
     username, msg_id = parsed
 
-    api_id, api_hash, session_string = get_telethon_credentials()
-    if not (api_id and api_hash and session_string):
-        return None, "telethon_credentials_missing"
-
     cfg_max_img = int(getattr(config, "MAX_IMAGE_SIZE_BYTES", 10 * 1024 * 1024) or (10 * 1024 * 1024))
     eff_max_bytes = max(cfg_max_img, 10 * 1024 * 1024) if max_bytes is None else max(1, int(max_bytes))
 
-    try:
-        client = _build_telethon_client(session_string, api_id, api_hash)
-    except Exception as exc:
-        return None, f"telethon_client_init_error:{str(exc)[:120]}"
+    dl_client, owns_client, acq_err = await _acquire_download_client(
+        timeout_sec=timeout_sec, explicit_client=client
+    )
+    if dl_client is None:
+        return None, acq_err
 
     tmp_path: Optional[Path] = None
     try:
-        await asyncio.wait_for(client.connect(), timeout=min(20.0, timeout_sec))
-        if hasattr(client, "is_user_authorized"):
-            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=15.0)
-            if not authorized:
-                return None, "telethon_session_unauthorized"
-
         msg = await asyncio.wait_for(
-            client.get_messages(username, ids=msg_id),
+            dl_client.get_messages(username, ids=msg_id),
             timeout=min(30.0, timeout_sec),
         )
         if isinstance(msg, list):
@@ -816,7 +886,7 @@ async def download_telethon_photo_to_temp(
         tmp_path = await asyncio.to_thread(_create_telethon_temp_photo)
         download_target = msg if has_direct_photo else wp_photo
         downloaded = await asyncio.wait_for(
-            client.download_media(download_target, file=str(tmp_path)),
+            dl_client.download_media(download_target, file=str(tmp_path)),
             timeout=timeout_sec,
         )
         resolved_path = Path(downloaded) if downloaded else tmp_path
@@ -857,10 +927,11 @@ async def download_telethon_photo_to_temp(
             return None, f"telethon_flood_wait:{flood_secs}s"
         return None, f"telethon_photo_download_error:{type(exc).__name__}:{str(exc)[:120]}"
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if owns_client:
+            try:
+                await dl_client.disconnect()
+            except Exception:
+                pass
 
 
 async def download_telethon_video_to_temp(
@@ -869,10 +940,12 @@ async def download_telethon_video_to_temp(
     max_bytes: Optional[int] = None,
     allow_compressible: bool = False,
     timeout_sec: float = 90.0,
+    client: Optional[Any] = None,
 ) -> tuple[Optional[Path], str]:
     """
     Lazily download ONE single Telegram video referenced by `telethon://<channel>/<msg_id>`
-    to a temporary `.mp4` file right before publishing.
+    to a temporary `.mp4` file right before publishing. Reuses the live connected realtime
+    Telethon client when available.
 
     When `allow_compressible=True` and `max_bytes` is None, allows videos up to
     `TG_COMPRESSIBLE_VIDEO_MAX_MB` (default 100 MB) so the caller can compress
@@ -886,10 +959,6 @@ async def download_telethon_video_to_temp(
         return None, "invalid_telethon_video_url"
     username, msg_id = parsed
 
-    api_id, api_hash, session_string = get_telethon_credentials()
-    if not (api_id and api_hash and session_string):
-        return None, "telethon_credentials_missing"
-
     if max_bytes is not None:
         eff_max_bytes = max(1, int(max_bytes))
     elif allow_compressible:
@@ -897,21 +966,16 @@ async def download_telethon_video_to_temp(
     else:
         eff_max_bytes = get_max_telethon_video_bytes()
 
-    try:
-        client = _build_telethon_client(session_string, api_id, api_hash)
-    except Exception as exc:
-        return None, f"telethon_client_init_error:{str(exc)[:120]}"
+    dl_client, owns_client, acq_err = await _acquire_download_client(
+        timeout_sec=timeout_sec, explicit_client=client
+    )
+    if dl_client is None:
+        return None, acq_err
 
     tmp_path: Optional[Path] = None
     try:
-        await asyncio.wait_for(client.connect(), timeout=min(20.0, timeout_sec))
-        if hasattr(client, "is_user_authorized"):
-            authorized = await asyncio.wait_for(client.is_user_authorized(), timeout=15.0)
-            if not authorized:
-                return None, "telethon_session_unauthorized"
-
         msg = await asyncio.wait_for(
-            client.get_messages(username, ids=msg_id),
+            dl_client.get_messages(username, ids=msg_id),
             timeout=min(30.0, timeout_sec),
         )
         if isinstance(msg, list):
@@ -927,7 +991,7 @@ async def download_telethon_video_to_temp(
 
         tmp_path = await asyncio.to_thread(_create_telethon_temp_mp4)
         downloaded = await asyncio.wait_for(
-            client.download_media(msg, file=str(tmp_path)),
+            dl_client.download_media(msg, file=str(tmp_path)),
             timeout=timeout_sec,
         )
         resolved_path = Path(downloaded) if downloaded else tmp_path
@@ -969,7 +1033,8 @@ async def download_telethon_video_to_temp(
             return None, f"telethon_flood_wait:{flood_secs}s"
         return None, f"telethon_download_error:{type(exc).__name__}:{str(exc)[:120]}"
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if owns_client:
+            try:
+                await dl_client.disconnect()
+            except Exception:
+                pass

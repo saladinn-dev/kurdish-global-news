@@ -2165,6 +2165,10 @@ class NewsEngine:
             return 0
 
         published_count = 0
+        # Hold `_realtime_lock` ONLY for fast history preload + URL dedup + DB insert
+        # so slow video downloads/FFmpeg in the video lane never block the fast lane.
+        # Final post-translation dedup and publish claiming are serialized inside
+        # `pipeline.process_realtime_article()` via `_realtime_publish_lock`.
         async with self._realtime_lock:
             if self._realtime_history_cache is None:
                 await self.preload_realtime_history()
@@ -2176,6 +2180,8 @@ class NewsEngine:
                 canon = Article.canonicalize_url(raw_url) if raw_url else ""
                 if canon and canon in self._realtime_seen_urls:
                     continue
+                if canon:
+                    self._realtime_seen_urls.add(canon)
                 unseen_raw.append(raw)
 
             if not unseen_raw:
@@ -2186,21 +2192,17 @@ class NewsEngine:
                 canon = getattr(art, "canonical_url", "") or ""
                 if canon:
                     self._realtime_seen_urls.add(canon)
-                if hasattr(self._pipeline, "process_realtime_article"):
-                    ok = await self._pipeline.process_realtime_article(
-                        art, preloaded_history=self._realtime_history_cache
-                    )
-                else:
-                    ok = await self._pipeline.process_article(art)
-                if ok:
-                    published_count += 1
+            history_ref = self._realtime_history_cache
 
-            # Also remember URLs that were rejected by DB precheck so we skip them next poll
-            for raw in unseen_raw:
-                raw_url = getattr(raw, "url", "") or getattr(raw, "original_url", "") or ""
-                canon = Article.canonicalize_url(raw_url) if raw_url else ""
-                if canon:
-                    self._realtime_seen_urls.add(canon)
+        for art in inserted:
+            if hasattr(self._pipeline, "process_realtime_article"):
+                ok = await self._pipeline.process_realtime_article(
+                    art, preloaded_history=history_ref
+                )
+            else:
+                ok = await self._pipeline.process_article(art)
+            if ok:
+                published_count += 1
 
         return published_count
 

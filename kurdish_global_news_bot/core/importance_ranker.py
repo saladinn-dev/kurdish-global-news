@@ -260,13 +260,37 @@ _PHYSICAL_CASUALTY_ATTACK_GUARD_RE = re.compile(
     r"تەقینەوە|بۆردومان|کوژرا|انفجار|مقتل|قصف)"
 )
 
+_DOMESTIC_ADMIN_CONFLICT_BYPASS_RE = re.compile(
+    r"(?i)(?:"
+    r"موشک|انفجار|حمله|شهید|کشته|زخمی|پهپاد|بمباران|"
+    r"هێرش|تەقینەوە|کوژرا|بۆردومان|"
+    r"صاروخ|قصف|مقتل|"
+    r"\b(?:missile|strike|airstrike|explosion|drone|bombing|terror\s+attack|mass\s+shooting|killed|dead)\b"
+    r")"
+)
+
 ROUTINE_SCHOOL_CLOSURE_PATTERN = re.compile(
     r"(?:"
     r"قوتابخانە\s+سەرەتایی?ەکان|"
     r"مدارس\s+ابتدایی|"
+    r"مدارس[^\n]{0,120}غیرحضوری|"
     r"تعطیلی\s+مدارس|"
+    r"تعطیل\s+شدن\s+مدارس|"
+    r"آموزش\s+مجازی\s+مدارس|"
+    r"لغو\s+امتحانات\s+داخلی|"
     r"غیرحضوری\s+شدن\s+مدارس|"
     r"مدارس\s+(?:نوبت\s+صبح|نوبت\s+عصر)"
+    r")",
+    re.IGNORECASE,
+)
+
+ROUTINE_DOMESTIC_ADMIN_NOTICE_PATTERN = re.compile(
+    r"(?:"
+    r"فعالیت\s+ادارات[^\n]{0,120}عادی|"
+    r"بازگشایی\s+ادارات|"
+    r"ساعت\s+کاری\s+ادارات|"
+    r"مسیرهای\s+جایگزین[^\n]{0,120}آزادراه|"
+    r"محدودیت\s+ترافیکی"
     r")",
     re.IGNORECASE,
 )
@@ -828,9 +852,13 @@ def check_blocked_topic(article: Article) -> Optional[str]:
     if ARCHIVE_COMMEMORATION_TRIBUTE_PATTERN.search(combined_check_text):
         return "Blocked topic: anniversary/commemoration/tribute post excluded"
 
-    # 3. Hard Routine Provincial School Closure & Local Non-Strategic Incident Rejection
-    if ROUTINE_SCHOOL_CLOSURE_PATTERN.search(combined_check_text):
-        return "Blocked topic: routine provincial elementary school closure excluded"
+    # 3. Hard Routine Provincial School Closure, Office-Hour, Traffic Detour & Local Non-Strategic Rejection
+    # Safety bypass: never locally reject when conflict/security/casualty keywords also appear.
+    has_conflict_bypass = bool(_DOMESTIC_ADMIN_CONFLICT_BYPASS_RE.search(combined_check_text))
+    if ROUTINE_SCHOOL_CLOSURE_PATTERN.search(combined_check_text) and not has_conflict_bypass:
+        return "Blocked topic: routine provincial school/exam closure excluded"
+    if ROUTINE_DOMESTIC_ADMIN_NOTICE_PATTERN.search(combined_check_text) and not has_conflict_bypass:
+        return "Blocked topic: routine domestic office-hour/traffic detour notice excluded"
     if (
         LOCAL_NON_STRATEGIC_INCIDENT_PATTERN.search(combined_check_text)
         and not _PHYSICAL_CASUALTY_ATTACK_GUARD_RE.search(combined_check_text)

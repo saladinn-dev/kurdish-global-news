@@ -679,19 +679,41 @@ class ArticlePipeline:
                     logger.info("[REALTIME BALANCER] Holding article %s: %s", article_id, reason)
                     return False
 
+            # Release `_realtime_publish_lock` before media download/FFmpeg/Telegram I/O
+            # (the story is already atomically claimed in `_cycle_accepted_refs` above),
+            # so a large video in the video lane NEVER blocks breaking text/photo alerts.
+            published = False
+            try:
                 published = await self._publish_immediately(article)
-                if published:
-                    self._record_cycle_published_article(article, is_published=True)
-                    # Keep caller's preloaded_history list updated if distinct from _cycle_published_history
-                    if (
-                        preloaded_history is not None
-                        and preloaded_history is not self._cycle_published_history
-                        and self._cycle_accepted_refs
-                    ):
-                        latest_ref = self._cycle_accepted_refs[-1]
-                        if not any(r.get("id") == latest_ref.get("id") and latest_ref.get("id") is not None for r in preloaded_history):
-                            preloaded_history.insert(0, latest_ref)
-                return published
+            finally:
+                async with self._realtime_publish_lock:
+                    if published:
+                        self._record_cycle_published_article(article, is_published=True)
+                        if (
+                            preloaded_history is not None
+                            and preloaded_history is not self._cycle_published_history
+                            and self._cycle_accepted_refs
+                        ):
+                            latest_ref = self._cycle_accepted_refs[-1]
+                            if not any(
+                                r.get("id") == latest_ref.get("id") and latest_ref.get("id") is not None
+                                for r in preloaded_history
+                            ):
+                                preloaded_history.insert(0, latest_ref)
+                    else:
+                        self._cycle_accepted_refs = [
+                            r
+                            for r in self._cycle_accepted_refs
+                            if not (
+                                (article_id is not None and r.get("id") == article_id and not r.get("is_published"))
+                                or (
+                                    article_id is None
+                                    and r.get("original_title") == article.original_title
+                                    and not r.get("is_published")
+                                )
+                            )
+                        ]
+            return published
         except Exception as e:
             logger.error("Realtime pipeline error for article %s: %s", article_id, str(e)[:300])
             try:

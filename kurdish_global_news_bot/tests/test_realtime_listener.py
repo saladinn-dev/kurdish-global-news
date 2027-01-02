@@ -731,3 +731,89 @@ async def test_pipeline_process_realtime_respects_tier2_selectivity_gate():
     ok = await pipeline.process_realtime_article(art, preloaded_history=[])
     assert ok is False
     mock_pub.publish_article.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dual_lane_slow_video_does_not_block_fast_lane():
+    completion_order: list[str] = []
+    video_started = asyncio.Event()
+
+    async def _process(raw_articles):
+        for raw in raw_articles:
+            if getattr(raw, "video_url", None):
+                video_started.set()
+                await asyncio.sleep(0.25)
+                completion_order.append("video")
+            else:
+                await asyncio.sleep(0.01)
+                completion_order.append("fast_text")
+        return len(raw_articles)
+
+    fake_engine = MagicMock()
+    fake_engine.run_catchup = AsyncMock()
+    fake_engine.check_web_feeds = AsyncMock()
+    fake_engine.process_realtime_raw_articles = AsyncMock(side_effect=_process)
+
+    channels = [
+        {"username": "clashreport", "name": "Clash Report", "region_hint": "middle_east", "lang": "en"},
+        {"username": "AjaNews", "name": "Al Jazeera", "region_hint": "middle_east", "lang": "ar"},
+    ]
+
+    class _DualLaneClient(_FakeTelethonClient):
+        def trigger_video_then_text(self):
+            handler, _ = self.handlers[0]
+            vid_msg = _make_tg_msg(
+                301,
+                "Breaking missile launch video captured over base.",
+                username="clashreport",
+                chat_id=-1001,
+            )
+            vid_msg.video = SimpleNamespace(size=25 * 1024 * 1024, mime_type="video/mp4")
+            ev_video = SimpleNamespace(
+                message=vid_msg,
+                chat=SimpleNamespace(username="clashreport", id=-1001),
+                chat_id=-1001,
+            )
+            ev_text = SimpleNamespace(
+                message=_make_tg_msg(
+                    302,
+                    "Urgent text alert: explosion reported in Erbil.",
+                    username="AjaNews",
+                    chat_id=-1002,
+                ),
+                chat=SimpleNamespace(username="AjaNews", id=-1002),
+                chat_id=-1002,
+            )
+
+            async def _push_both():
+                await handler(ev_video)
+                await asyncio.wait_for(video_started.wait(), timeout=1.0)
+                await handler(ev_text)
+
+            asyncio.create_task(_push_both())
+
+    def _factory(session_string: str, api_id: int, api_hash: str) -> _DualLaneClient:
+        return _DualLaneClient(session_string, api_id, api_hash, dialogs=[])
+
+    listener = RealtimeListener(
+        engine=fake_engine,
+        channels=channels,
+        client_factory=_factory,
+        fast_poll_interval=10.0,
+        flush_timeout=2.0,
+    )
+
+    orig_add = _DualLaneClient.add_event_handler
+
+    def _patched_add(self, handler, event_filter=None):
+        orig_add(self, handler, event_filter)
+        self.trigger_video_then_text()
+
+    with patch.object(_DualLaneClient, "add_event_handler", _patched_add), \
+         patch("core.realtime_listener.is_telethon_configured", return_value=True), \
+         patch("core.realtime_listener.get_telethon_credentials", return_value=(12345, "hash", "session")):
+        exit_code = await listener.run(duration=0.35)
+
+    assert exit_code == 0
+    assert completion_order == ["fast_text", "video"]
+

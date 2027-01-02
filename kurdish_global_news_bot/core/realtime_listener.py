@@ -28,9 +28,11 @@ import config
 from sources.telethon_client import (
     _build_telethon_client,
     _is_flood_wait_error,
+    extract_telethon_message_video_info,
     get_telethon_credentials,
     is_telethon_configured,
     parse_telethon_channel_messages,
+    register_live_telethon_client,
 )
 
 logger = logging.getLogger("core.realtime")
@@ -212,9 +214,16 @@ class RealtimeListener:
         )
         self._fast_poll_limit = max(1, int(fast_poll_limit))
         self._stop_event = asyncio.Event()
-        self._event_queue: asyncio.Queue[Optional[tuple[list[Any], dict[str, str], str]]] = asyncio.Queue()
+        # Dual-lane async queues: fast lane (text/photo) is never blocked by video downloads/FFmpeg.
+        self._fast_queue: asyncio.Queue[Optional[tuple[list[Any], dict[str, str], str]]] = asyncio.Queue()
+        self._video_queue: asyncio.Queue[Optional[tuple[list[Any], dict[str, str], str]]] = asyncio.Queue()
+        self._event_queue = self._fast_queue
+        self._fast_worker_task: Optional[asyncio.Task[Any]] = None
+        self._video_worker_task: Optional[asyncio.Task[Any]] = None
         self._worker_task: Optional[asyncio.Task[Any]] = None
         self._in_flight: set[asyncio.Task[Any]] = set()
+        self._in_flight_keys: set[tuple[str, int]] = set()
+        self._dedup_lock = asyncio.Lock()
         self._client: Optional[Any] = None
         self._event_handler: Optional[Any] = None
         self._event_filter: Optional[Any] = None
@@ -441,12 +450,62 @@ class RealtimeListener:
             return self._channel_map[uname]
         return None
 
+    @staticmethod
+    def _messages_have_video(messages: list[Any]) -> bool:
+        """Return True if any message in a push/poll batch or album carries a video attachment."""
+        for msg in messages or []:
+            if msg is None:
+                continue
+            try:
+                is_vid, _size, _kind = extract_telethon_message_video_info(msg)
+                if is_vid:
+                    return True
+            except Exception:
+                pass
+            if getattr(msg, "video", None) is not None or getattr(msg, "video_note", None) is not None:
+                return True
+        return False
+
+    def _enqueue_messages(
+        self,
+        messages: list[Any],
+        channel_cfg: dict[str, str],
+        origin: str,
+    ) -> str:
+        """Route text/photo messages to `fast_queue` and video messages/groups to `video_queue`."""
+        if self._messages_have_video(messages):
+            self._video_queue.put_nowait((messages, channel_cfg, origin))
+            return "video"
+        self._fast_queue.put_nowait((messages, channel_cfg, origin))
+        return "fast"
+
+    async def _claim_dedup_keys(self, keys: list[tuple[str, int]]) -> bool:
+        """Atomically claim `(username, msg_id)` keys so concurrent lanes never double-process."""
+        valid = [(u, mid) for (u, mid) in keys if mid > 0]
+        if not valid:
+            return True
+        async with self._dedup_lock:
+            if all((k in self._seen_keys or k in self._in_flight_keys) for k in valid):
+                return False
+            for k in valid:
+                self._in_flight_keys.add(k)
+                self._seen_keys.add(k)
+            return True
+
+    async def _release_in_flight_keys(self, keys: list[tuple[str, int]]) -> None:
+        valid = [(u, mid) for (u, mid) in keys if mid > 0]
+        if not valid:
+            return
+        async with self._dedup_lock:
+            for k in valid:
+                self._in_flight_keys.discard(k)
+
     async def _process_channel_messages(
         self,
         messages: list[Any],
         channel_cfg: dict[str, str],
     ) -> bool:
-        """Convert Telethon messages to RawArticles and dispatch serially through the engine."""
+        """Convert Telethon messages to RawArticles and dispatch through the engine safely."""
         if not messages:
             return False
         max_age_hours = max(0.25, float(getattr(config, "MAX_ARTICLE_AGE_MINUTES", 60) or 60) / 60.0)
@@ -458,7 +517,9 @@ class RealtimeListener:
         if not raw_articles:
             return False
 
-        async with self._serialize_lock:
+        uname_key = str(channel_cfg.get("username") or "").strip().lstrip("@").lower()
+        keys = [(uname_key, int(getattr(m, "id", 0) or 0)) for m in messages if int(getattr(m, "id", 0) or 0) > 0]
+        try:
             engine = await self._ensure_engine()
             if hasattr(engine, "process_realtime_raw_articles"):
                 await _call_maybe_async(engine.process_realtime_raw_articles, raw_articles)
@@ -466,7 +527,8 @@ class RealtimeListener:
 
             pipeline = getattr(engine, "_pipeline", None)
             if pipeline is not None and hasattr(engine, "_extract_and_insert"):
-                inserted = await _call_maybe_async(engine._extract_and_insert, raw_articles)
+                async with self._serialize_lock:
+                    inserted = await _call_maybe_async(engine._extract_and_insert, raw_articles)
                 for art in inserted:
                     if hasattr(pipeline, "process_realtime_article"):
                         await _call_maybe_async(pipeline.process_realtime_article, art)
@@ -474,9 +536,11 @@ class RealtimeListener:
                         await _call_maybe_async(pipeline.process_article, art)
                 return bool(inserted)
             return False
+        finally:
+            await self._release_in_flight_keys(keys)
 
     def _enqueue_event(self, event: Any) -> bool:
-        """Filter, deduplicate by `(username, msg_id)`, and enqueue push event for the single worker."""
+        """Filter, deduplicate by `(username, msg_id)`, and route event to fast or video lane."""
         msg = getattr(event, "message", None)
         if msg is None:
             return False
@@ -490,16 +554,17 @@ class RealtimeListener:
         msg_id = int(getattr(msg, "id", 0) or 0)
         if msg_id > 0:
             dedup_key = (uname_key, msg_id)
-            if dedup_key in self._seen_keys:
+            if dedup_key in self._seen_keys or dedup_key in self._in_flight_keys:
                 return False
             self._seen_keys.add(dedup_key)
+            self._in_flight_keys.add(dedup_key)
 
-        logger.info("[REALTIME] Push event received from @%s/%s", uname, msg_id or "?")
-        self._event_queue.put_nowait(([msg], channel_cfg, "push"))
+        lane = self._enqueue_messages([msg], channel_cfg, "push")
+        logger.info("[REALTIME] Push event received from @%s/%s -> %s lane", uname, msg_id or "?", lane)
         return True
 
     async def handle_new_message(self, event: Any) -> bool:
-        """Process a single incoming Telethon `NewMessage` event immediately (serialized via lock)."""
+        """Process a single incoming Telethon `NewMessage` event with atomic dedup claim."""
         msg = getattr(event, "message", None)
         if msg is None:
             return False
@@ -511,19 +576,21 @@ class RealtimeListener:
         uname = str(channel_cfg.get("username") or "").strip().lstrip("@")
         uname_key = uname.lower()
         msg_id = int(getattr(msg, "id", 0) or 0)
-        if msg_id > 0:
-            dedup_key = (uname_key, msg_id)
-            if dedup_key in self._seen_keys:
-                return False
-            self._seen_keys.add(dedup_key)
+        if msg_id > 0 and not await self._claim_dedup_keys([(uname_key, msg_id)]):
+            return False
 
         logger.info("[REALTIME] Push event received from @%s/%s", uname, msg_id or "?")
         return await self._process_channel_messages([msg], channel_cfg)
 
-    async def _worker_loop(self) -> None:
-        """Single serialized consumer processing push and fast-poll items strictly one at a time."""
+    async def _worker_loop(
+        self,
+        queue: Optional[asyncio.Queue[Optional[tuple[list[Any], dict[str, str], str]]]] = None,
+        lane_name: str = "fast",
+    ) -> None:
+        """Dedicated consumer for a single lane (`fast` for text/photo or `video` for video/FFmpeg)."""
+        target_queue = queue if queue is not None else self._fast_queue
         while True:
-            item = await self._event_queue.get()
+            item = await target_queue.get()
             try:
                 if item is None:
                     return
@@ -535,13 +602,14 @@ class RealtimeListener:
                 except Exception as exc:
                     uname = str(channel_cfg.get("username") or "?")
                     logger.warning(
-                        "[REALTIME] Worker error handling %s item from @%s: %s",
+                        "[REALTIME] %s-lane worker error handling %s item from @%s: %s",
+                        lane_name,
                         origin,
                         uname,
                         str(exc)[:180],
                     )
             finally:
-                self._event_queue.task_done()
+                target_queue.task_done()
 
     def _get_fast_poll_channels(self) -> list[dict[str, str]]:
         """Return unjoined monitored channels, or ALL monitored channels when 0 are joined."""
@@ -609,8 +677,18 @@ class RealtimeListener:
             logger.info("[REALTIME] Fast-poll discovered @%s/%d", uname, msg_id)
 
         if fresh_msgs:
-            if enqueue_only and self._worker_task is not None and not self._worker_task.done():
-                self._event_queue.put_nowait((fresh_msgs, ch_cfg, "fast-poll"))
+            workers_live = (
+                (self._fast_worker_task is not None and not self._fast_worker_task.done())
+                or (self._video_worker_task is not None and not self._video_worker_task.done())
+            )
+            if enqueue_only and workers_live:
+                # Split video-bearing messages from text/photo messages so video never blocks fast lane
+                fast_batch = [m for m in fresh_msgs if not self._messages_have_video([m])]
+                video_batch = [m for m in fresh_msgs if self._messages_have_video([m])]
+                if fast_batch:
+                    self._fast_queue.put_nowait((fast_batch, ch_cfg, "fast-poll"))
+                if video_batch:
+                    self._video_queue.put_nowait((video_batch, ch_cfg, "fast-poll"))
             else:
                 with suppress(Exception):
                     await self._process_channel_messages(fresh_msgs, ch_cfg)
@@ -753,30 +831,48 @@ class RealtimeListener:
                     pass
 
     def _schedule_event(self, event: Any) -> None:
-        """Route live push events through the single serialized worker queue."""
-        if self._worker_task is not None and not self._worker_task.done():
+        """Route live push events through the dual-lane (fast / video) async queues."""
+        workers_live = (
+            (self._fast_worker_task is not None and not self._fast_worker_task.done())
+            or (self._video_worker_task is not None and not self._video_worker_task.done())
+        )
+        if workers_live:
             self._enqueue_event(event)
             return
         task = asyncio.create_task(self.handle_new_message(event))
         self._in_flight.add(task)
         task.add_done_callback(self._in_flight.discard)
 
+    async def _flush_single_worker(
+        self,
+        worker: Optional[asyncio.Task[Any]],
+        queue: asyncio.Queue[Optional[tuple[list[Any], dict[str, str], str]]],
+        lane_name: str,
+    ) -> None:
+        if worker is None or worker.done():
+            return
+        queue.put_nowait(None)
+        try:
+            await asyncio.wait_for(worker, timeout=self._flush_timeout)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Realtime %s-lane worker flush timed out after %.0fs; cancelling.",
+                lane_name,
+                self._flush_timeout,
+            )
+            worker.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await worker
+        except (asyncio.CancelledError, Exception):
+            pass
+
     async def _flush_worker_and_in_flight(self) -> None:
-        """Drain queued items through the single serialized worker cleanly within flush_timeout."""
-        if self._worker_task is not None and not self._worker_task.done():
-            self._event_queue.put_nowait(None)
-            try:
-                await asyncio.wait_for(self._worker_task, timeout=self._flush_timeout)
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "Realtime worker flush timed out after %.0fs; cancelling.",
-                    self._flush_timeout,
-                )
-                self._worker_task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await self._worker_task
-            except (asyncio.CancelledError, Exception):
-                pass
+        """Drain both fast and video queues gracefully within flush_timeout."""
+        await asyncio.gather(
+            self._flush_single_worker(self._fast_worker_task, self._fast_queue, "fast"),
+            self._flush_single_worker(self._video_worker_task, self._video_queue, "video"),
+            return_exceptions=True,
+        )
         await self._flush_in_flight()
 
     async def _flush_in_flight(self) -> None:
@@ -838,13 +934,16 @@ class RealtimeListener:
         fast_poll_task: Optional[asyncio.Task[Any]] = None
         catchup_task: Optional[asyncio.Task[Any]] = None
         try:
-            # 2. Start single serialized consumer BEFORE attaching handlers
-            self._worker_task = asyncio.create_task(self._worker_loop())
+            # 2. Start dual-lane consumers (fast text/photo lane + background video lane) BEFORE handlers
+            self._fast_worker_task = asyncio.create_task(self._worker_loop(self._fast_queue, "fast"))
+            self._video_worker_task = asyncio.create_task(self._worker_loop(self._video_queue, "video"))
+            self._worker_task = self._fast_worker_task
 
             # 3. Connect Telethon FIRST so instant push starts immediately (~2-4s)
             client = self._client_factory(session_string, api_id, api_hash)
             self._client = client
             await client.connect()
+            register_live_telethon_client(client)
 
             await self._populate_dialog_cache(client)
 
@@ -919,6 +1018,7 @@ class RealtimeListener:
                     else:
                         client.remove_event_handler(self._event_handler)
             await self._flush_worker_and_in_flight()
+            register_live_telethon_client(None)
             if client is not None and hasattr(client, "disconnect"):
                 with suppress(Exception):
                     await client.disconnect()
