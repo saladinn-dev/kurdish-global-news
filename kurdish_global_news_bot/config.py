@@ -672,8 +672,13 @@ DISABLED_EDITORIAL_CATEGORIES: set[str] = {
 # 90/10 Middle East vs Global geographic distribution
 MIDDLE_EAST_TARGET_RATIO: float = _float(os.getenv("MIDDLE_EAST_TARGET_RATIO"), 0.90)
 GLOBAL_MAX_RATIO: float = _float(os.getenv("GLOBAL_MAX_RATIO"), 0.10)
-# Rolling 24-hour global (non-Middle-East) publishing cap (default 25, configurable via env var)
-MAX_GLOBAL_POSTS_PER_DAY: int = max(0, _int(os.getenv("MAX_GLOBAL_POSTS_PER_DAY"), 25))
+# Rolling 24-hour global (non-Middle-East) publishing cap (default 60, configurable via env var)
+MAX_GLOBAL_POSTS_PER_DAY: int = max(0, _int(os.getenv("MAX_GLOBAL_POSTS_PER_DAY"), 60))
+# Emergency rolling 24-hour ceiling for critical breaking global stories (is_breaking=True and score>=9.0)
+MAX_GLOBAL_BREAKING_POSTS_PER_DAY: int = max(
+    MAX_GLOBAL_POSTS_PER_DAY,
+    _int(os.getenv("MAX_GLOBAL_BREAKING_POSTS_PER_DAY"), 120),
+)
 # At most 1 Global post per batch
 MAX_GLOBAL_POSTS_PER_BATCH: int = max(0, min(1, _int(os.getenv("MAX_GLOBAL_POSTS_PER_BATCH"), 1)))
 # Renewable Global reservation lease TTL (seconds) and bounded Telegram publish deadline

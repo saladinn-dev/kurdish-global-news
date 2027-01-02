@@ -725,7 +725,7 @@ class Database:
     async def get_published_counts_last_24h(self) -> tuple[int, int]:
         """
         Count published articles (global and total) in the rolling 24 hours.
-        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (25), 0 on error to protect 90/10 Middle East ratio.
+        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (60), 0 on error to protect 90/10 Middle East ratio.
         Excludes duplicates by canonical_url / id and strictly filters on status = 'PUBLISHED'
         and published_at (never discovered_at). Unbounded by arbitrary limits.
         """
@@ -733,12 +733,12 @@ class Database:
             return await self._query_published_counts_last_24h_unlocked()
         except Exception as e:
             logger.error("Failed to query published counts last 24h: %s; failing closed.", e)
-            return int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)), 0
+            return int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)), 0
 
     async def get_global_posts_count_last_24h(self) -> int:
         """
         Count the number of published articles with region == 'global' in the rolling 24 hours.
-        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (25) on error to protect 90/10 Middle East ratio.
+        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (60) on error to protect 90/10 Middle East ratio.
         """
         g, _ = await self.get_published_counts_last_24h()
         return g

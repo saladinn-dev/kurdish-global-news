@@ -208,7 +208,7 @@ def test_batch_pacing_config_and_source_bucket_classification():
     assert config.ENABLE_BATCH_PACING_ENGINE is True
     assert config.BATCH_TARGET_POSTS == 8
     assert config.MAX_POSTS_PER_SOURCE_PER_CYCLE == 2
-    assert config.MAX_GLOBAL_POSTS_PER_DAY == 25
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 60
     assert config.BATCH_PUBLISH_INTERVAL_SECONDS == 60.0
     assert config.BATCH_REST_COOLDOWN_MINUTES == 15.0
     assert config.BATCH_ALIGN_TO_MINUTE_BOUNDARY is True
@@ -933,13 +933,14 @@ def test_per_source_cap_relaxes_only_when_no_other_channel_can_fill_slots(monkey
 
 
 @pytest.mark.asyncio
-async def test_8_articles_per_cycle_and_25_global_articles_per_24h(tmp_path, monkeypatch):
-    """Prove up to 8 articles can publish in one cycle and up to 25 global articles are admitted per 24h."""
+async def test_8_articles_per_cycle_and_60_global_articles_per_24h(tmp_path, monkeypatch):
+    """Prove up to 8 articles publish in one cycle, 60 normal global articles are admitted per 24h, and critical breaking bypasses the soft cap."""
     from core.balancer import can_admit_global_post, clear_global_selection_reservations
 
     clear_global_selection_reservations()
     assert config.BATCH_TARGET_POSTS == 8
-    assert config.MAX_GLOBAL_POSTS_PER_DAY == 25
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 60
+    assert config.MAX_GLOBAL_BREAKING_POSTS_PER_DAY == 120
     assert config.MAX_POSTS_PER_SOURCE_PER_CYCLE == 2
 
     # 1) 8 distinct channels -> full 8-post cycle selected & published end-to-end
@@ -967,13 +968,13 @@ async def test_8_articles_per_cycle_and_25_global_articles_per_24h(tmp_path, mon
     plan_8 = select_paced_batch(cands_8)
     assert len(plan_8.selected) == 8
 
-    # 2) Up to 25 global articles per 24h admitted (and 26th blocked by daily_global_cap_reached)
-    db = Database(str(tmp_path / "global_25.db"))
+    # 2) Up to 60 normal global articles per 24h admitted (61st blocked by daily_global_cap_reached)
+    db = Database(str(tmp_path / "global_60.db"))
     await db.connect()
     try:
         now_iso = datetime.now(timezone.utc).isoformat()
-        # Seed 230 Middle East published posts in last 24h so 90/10 ratio (>= 225 ME for 25 Global) is satisfied
-        for j in range(1, 231):
+        # Seed 550 Middle East published posts in last 24h so 90/10 ratio (>= 540 ME for 60 Global) is satisfied
+        for j in range(1, 551):
             me = Article(
                 original_url=f"https://t.me/AjaNews/{10000 + j}",
                 canonical_url=f"https://t.me/AjaNews/{10000 + j}",
@@ -987,16 +988,16 @@ async def test_8_articles_per_cycle_and_25_global_articles_per_24h(tmp_path, mon
             aid = await db.insert_article(me)
             await db.update_article_status(aid, ArticleStatus.PUBLISHED, published_at=now_iso, telegram_message_id=10000 + j)
 
-        # Admit and publish 25 global articles across 25 batches in the 24h window
-        for g_idx in range(1, 26):
-            assert can_admit_global_post(published_global_24h=g_idx - 1, total_published_24h=230 + g_idx - 1) is True
+        # Admit and publish 60 global articles across 60 batches in the 24h window
+        for g_idx in range(1, 61):
+            assert can_admit_global_post(published_global_24h=g_idx - 1, total_published_24h=550 + g_idx - 1) is True
             g_url = f"https://t.me/BellumActaNews/{20000 + g_idx}"
             res = await db.reserve_global_slot(
                 canonical_url=g_url,
-                owner_token="worker:test25",
+                owner_token="worker:test60",
                 batch_id=f"batch-{g_idx}",
             )
-            assert res["admitted"] is True, f"Global post #{g_idx}/25 should be admitted, got {res}"
+            assert res["admitted"] is True, f"Global post #{g_idx}/60 should be admitted, got {res}"
             g_art = Article(
                 original_url=g_url,
                 canonical_url=g_url,
@@ -1009,7 +1010,7 @@ async def test_8_articles_per_cycle_and_25_global_articles_per_24h(tmp_path, mon
             gid = await db.insert_article(g_art)
             fin = await db.finalize_global_publication(
                 reservation_id=res["reservation_id"],
-                owner_token="worker:test25",
+                owner_token="worker:test60",
                 article_id=gid,
                 telegram_message_id=20000 + g_idx,
                 published_at=now_iso,
@@ -1017,16 +1018,119 @@ async def test_8_articles_per_cycle_and_25_global_articles_per_24h(tmp_path, mon
             assert fin["ok"] is True
 
         g_count_24h, _ = await db.get_published_counts_last_24h()
-        assert g_count_24h == 25
+        assert g_count_24h == 60
 
-        # 26th global post in 24h is rejected by daily_global_cap_reached
-        assert can_admit_global_post(published_global_24h=25, total_published_24h=300) is False
-        res_26 = await db.reserve_global_slot(
-            canonical_url="https://t.me/disclosetv/20026",
-            owner_token="worker:test25",
-            batch_id="batch-26",
+        # 61st normal global post in 24h is rejected by daily_global_cap_reached
+        assert can_admit_global_post(published_global_24h=60, total_published_24h=700) is False
+        res_61 = await db.reserve_global_slot(
+            canonical_url="https://t.me/disclosetv/20061",
+            owner_token="worker:test60",
+            batch_id="batch-61",
         )
-        assert res_26["admitted"] is False
-        assert res_26["reason"] == "daily_global_cap_reached"
+        assert res_61["admitted"] is False
+        assert res_61["reason"] == "daily_global_cap_reached"
+
+        # 3) Critical breaking global post (is_breaking=True, score>=9.0) bypasses soft 60/day cap
+        assert can_admit_global_post(
+            published_global_24h=60,
+            total_published_24h=610,
+            is_breaking=True,
+            importance_score=9.0,
+        ) is True
+        res_breaking = await db.reserve_global_slot(
+            canonical_url="https://t.me/disclosetv/20062",
+            owner_token="worker:test60",
+            batch_id="batch-62",
+            max_daily_global=config.MAX_GLOBAL_BREAKING_POSTS_PER_DAY,
+        )
+        assert res_breaking["admitted"] is True
+        assert can_admit_global_post(
+            published_global_24h=120,
+            total_published_24h=1300,
+            is_breaking=True,
+            importance_score=9.5,
+        ) is False
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_critical_breaking_global_bypasses_soft_daily_global_cap(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from core.pipeline import ArticlePipeline
+
+    mock_db = AsyncMock()
+    mock_db.get_bot_state = AsyncMock(return_value=None)
+    mock_db.get_published_event = AsyncMock(return_value=None)
+    mock_db.get_published_event_by_canonical_key = AsyncMock(return_value=None)
+    mock_db.reserve_global_slot = AsyncMock(
+        return_value={
+            "admitted": False,
+            "state": "REJECTED",
+            "published_global_24h": 60,
+            "reason": "daily_global_cap_reached",
+        }
+    )
+    mock_db.update_article_status = AsyncMock()
+    mock_db.record_published_event = AsyncMock()
+    mock_pub = MagicMock()
+    mock_pub.publish_article = AsyncMock(return_value=77777)
+
+    pipeline = ArticlePipeline(
+        db=mock_db,
+        publisher=mock_pub,
+        health=MagicMock(),
+        metrics=MagicMock(),
+    )
+    monkeypatch.setattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)
+    monkeypatch.setattr(config, "MAX_GLOBAL_BREAKING_POSTS_PER_DAY", 120)
+
+    art = Article(
+        id=135123,
+        original_url="https://reuters.com/world/major-missile-strike",
+        canonical_url="https://reuters.com/world/major-missile-strike",
+        original_title="BREAKING: Major missile strike hits strategic base",
+        original_summary="Official defense sources confirmed missile strikes hit a major airbase tonight.",
+        translated_title="هێرشێکی مووشەکیی گەورە کرایە سەر بنکەیەکی ستراتیژی",
+        translated_summary="سەرچاوە فەرمییەکانی بەرگری پشتڕاستیان کردەوە کە هێرشی مووشەکی بنکەیەکی سەربازیی کردووەتە ئامانج.",
+        source_name="Reuters",
+        category="military_conflict",
+        region="global",
+        importance_score=9.0,
+        is_breaking=True,
+        publication_date=datetime.now(timezone.utc).isoformat(),
+        status=ArticleStatus.READY_TO_PUBLISH,
+    )
+    art._require_global_reservation = True
+
+    with patch("tg_bot.admin_control.is_bot_paused", new=AsyncMock(return_value=False)):
+        published = await pipeline._publish_immediately_inner(art)
+    assert published is True
+    assert mock_db.reserve_global_slot.call_args.kwargs["max_daily_global"] == 120
+    mock_pub.publish_article.assert_awaited_once()
+
+    # Non-breaking global post (score=8.0) MUST still be deferred at the soft cap of 60
+    mock_pub.publish_article.reset_mock()
+    mock_db.reserve_global_slot.reset_mock()
+    normal_art = Article(
+        id=135120,
+        original_url="https://reuters.com/world/energy-summit",
+        canonical_url="https://reuters.com/world/energy-summit",
+        original_title="Global energy ministers hold summit on supply routes",
+        original_summary="Ministers from several nations met today to discuss energy security frameworks.",
+        translated_title="وەزیرانی وزەی جیهان سەبارەت بە ڕێڕەوەکانی دابینکردن کۆبوونەوە",
+        translated_summary="وەزیرانی چەندین وڵات ئەمڕۆ بۆ تاوتوێکردنی ئاسایشی وزە کۆبوونەوە.",
+        source_name="Reuters",
+        category="politics_world",
+        region="global",
+        importance_score=8.0,
+        is_breaking=False,
+        publication_date=datetime.now(timezone.utc).isoformat(),
+        status=ArticleStatus.READY_TO_PUBLISH,
+    )
+    normal_art._require_global_reservation = True
+    with patch("tg_bot.admin_control.is_bot_paused", new=AsyncMock(return_value=False)):
+        published_normal = await pipeline._publish_immediately_inner(normal_art)
+    assert published_normal is False
+    assert "max_daily_global" not in mock_db.reserve_global_slot.call_args.kwargs
+    mock_pub.publish_article.assert_not_awaited()

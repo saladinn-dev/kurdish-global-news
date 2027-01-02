@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 import re
 import time
-from typing import Optional
+from typing import Any, Optional
 import uuid
 
 from datetime import datetime, timezone
@@ -1962,16 +1962,32 @@ class ArticlePipeline:
 
         try:
             if require_global_guard:
+                is_critical_global_breaking = bool(
+                    getattr(article, "is_breaking", False)
+                    and float(getattr(article, "importance_score", 0.0) or 0.0) >= 9.0
+                )
+                soft_daily_global_cap = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60))
+                emergency_global_cap = max(
+                    soft_daily_global_cap,
+                    int(getattr(config, "MAX_GLOBAL_BREAKING_POSTS_PER_DAY", 120)),
+                )
                 if not reservation_id:
+                    reserve_kwargs: dict[str, Any] = {
+                        "canonical_url": canonical_url,
+                        "owner_token": owner_token,
+                        "article_id": article_id,
+                        "batch_id": getattr(article, "_global_batch_id", "") or "",
+                        "lease_seconds": lease_seconds,
+                        "url_hash": getattr(article, "url_hash", "") or "",
+                    }
+                    if is_critical_global_breaking:
+                        reserve_kwargs["max_daily_global"] = emergency_global_cap
                     try:
-                        reserve_res = await self._db.reserve_global_slot(
-                            canonical_url=canonical_url,
-                            owner_token=owner_token,
-                            article_id=article_id,
-                            batch_id=getattr(article, "_global_batch_id", "") or "",
-                            lease_seconds=lease_seconds,
-                            url_hash=getattr(article, "url_hash", "") or "",
-                        )
+                        try:
+                            reserve_res = await self._db.reserve_global_slot(**reserve_kwargs)
+                        except TypeError:
+                            reserve_kwargs.pop("max_daily_global", None)
+                            reserve_res = await self._db.reserve_global_slot(**reserve_kwargs)
                     except Exception as exc:
                         logger.error(
                             "[GLOBAL GUARD] Authoritative reservation failed closed for article %s: %s",
@@ -1981,71 +1997,88 @@ class ArticlePipeline:
 
                     if not isinstance(reserve_res, dict) or not reserve_res.get("admitted"):
                         reason = reserve_res.get("reason", "denied") if isinstance(reserve_res, dict) else "invalid_response"
-                        logger.info(
-                            "[GLOBAL GUARD] Deferred Global publish for article %s before Telegram send (%s).",
-                            article_id, reason,
+                        pub_g = int(reserve_res.get("published_global_24h", 0) or 0) if isinstance(reserve_res, dict) else 0
+                        if (
+                            is_critical_global_breaking
+                            and reason == "daily_global_cap_reached"
+                            and pub_g < emergency_global_cap
+                        ):
+                            logger.warning(
+                                "[GLOBAL GUARD] Bypassing soft daily_global_cap_reached for critical breaking Global article %s (score=%.1f, pub_24h=%d, emergency_cap=%d).",
+                                article_id,
+                                float(getattr(article, "importance_score", 0.0) or 0.0),
+                                pub_g,
+                                emergency_global_cap,
+                            )
+                            require_global_guard = False
+                        else:
+                            logger.info(
+                                "[GLOBAL GUARD] Deferred Global publish for article %s before Telegram send (%s).",
+                                article_id, reason,
+                            )
+                            if article_id is not None and getattr(article, "status", None) != ArticleStatus.QUEUED:
+                                with suppress(Exception):
+                                    await self._db.update_article_status(
+                                        article_id,
+                                        ArticleStatus.QUEUED,
+                                        error_message=f"Deferred Global admission: {reason}",
+                                    )
+                            return False
+
+                    if require_global_guard:
+                        reservation_id = reserve_res.get("reservation_id")
+                        owner_token = reserve_res.get("owner_token") or owner_token
+                        article._global_reservation_id = reservation_id
+                        article._global_owner_token = owner_token
+
+                if require_global_guard:
+                    try:
+                        pub_gate = await self._db.mark_global_publishing(
+                            reservation_id=reservation_id,
+                            owner_token=owner_token,
+                            lease_seconds=lease_seconds,
                         )
-                        if article_id is not None and getattr(article, "status", None) != ArticleStatus.QUEUED:
+                    except Exception as exc:
+                        logger.error(
+                            "[GLOBAL GUARD] mark_global_publishing failed closed for article %s: %s",
+                            article_id, str(exc)[:200],
+                        )
+                        await self._release_global_reservation_safe(reservation_id, owner_token, "mark_publishing_error")
+                        article._global_lifecycle_handled = True
+                        global_lifecycle_closed = True
+                        return False
+
+                    if not isinstance(pub_gate, dict) or not pub_gate.get("ok") or not pub_gate.get("admitted"):
+                        reason = pub_gate.get("reason", "denied") if isinstance(pub_gate, dict) else "invalid_response"
+                        state = pub_gate.get("state", "unknown") if isinstance(pub_gate, dict) else "unknown"
+                        logger.warning(
+                            "[GLOBAL GUARD] Pre-publish Global transition denied for article %s (reason=%s, state=%s).",
+                            article_id, reason, state,
+                        )
+                        if state in ("RESERVED", "RENEWED", "unknown") and reason not in (
+                            "reservation_not_found",
+                            "already_committed",
+                            "owner_mismatch",
+                            "ambiguous_publication_locked",
+                            "invalid_state",
+                        ):
+                            await self._release_global_reservation_safe(
+                                reservation_id, owner_token, f"prepublish_denied:{reason}"
+                            )
+                        article._global_lifecycle_handled = True
+                        global_lifecycle_closed = True
+                        if (
+                            article_id is not None
+                            and reason not in ("ambiguous_publication_locked", "already_committed")
+                            and getattr(article, "status", None) != ArticleStatus.QUEUED
+                        ):
                             with suppress(Exception):
                                 await self._db.update_article_status(
                                     article_id,
                                     ArticleStatus.QUEUED,
-                                    error_message=f"Deferred Global admission: {reason}",
+                                    error_message=f"Deferred Global publish: {reason}",
                                 )
                         return False
-
-                    reservation_id = reserve_res.get("reservation_id")
-                    owner_token = reserve_res.get("owner_token") or owner_token
-                    article._global_reservation_id = reservation_id
-                    article._global_owner_token = owner_token
-
-                try:
-                    pub_gate = await self._db.mark_global_publishing(
-                        reservation_id=reservation_id,
-                        owner_token=owner_token,
-                        lease_seconds=lease_seconds,
-                    )
-                except Exception as exc:
-                    logger.error(
-                        "[GLOBAL GUARD] mark_global_publishing failed closed for article %s: %s",
-                        article_id, str(exc)[:200],
-                    )
-                    await self._release_global_reservation_safe(reservation_id, owner_token, "mark_publishing_error")
-                    article._global_lifecycle_handled = True
-                    global_lifecycle_closed = True
-                    return False
-
-                if not isinstance(pub_gate, dict) or not pub_gate.get("ok") or not pub_gate.get("admitted"):
-                    reason = pub_gate.get("reason", "denied") if isinstance(pub_gate, dict) else "invalid_response"
-                    state = pub_gate.get("state", "unknown") if isinstance(pub_gate, dict) else "unknown"
-                    logger.warning(
-                        "[GLOBAL GUARD] Pre-publish Global transition denied for article %s (reason=%s, state=%s).",
-                        article_id, reason, state,
-                    )
-                    if state in ("RESERVED", "RENEWED", "unknown") and reason not in (
-                        "reservation_not_found",
-                        "already_committed",
-                        "owner_mismatch",
-                        "ambiguous_publication_locked",
-                        "invalid_state",
-                    ):
-                        await self._release_global_reservation_safe(
-                            reservation_id, owner_token, f"prepublish_denied:{reason}"
-                        )
-                    article._global_lifecycle_handled = True
-                    global_lifecycle_closed = True
-                    if (
-                        article_id is not None
-                        and reason not in ("ambiguous_publication_locked", "already_committed")
-                        and getattr(article, "status", None) != ArticleStatus.QUEUED
-                    ):
-                        with suppress(Exception):
-                            await self._db.update_article_status(
-                                article_id,
-                                ArticleStatus.QUEUED,
-                                error_message=f"Deferred Global publish: {reason}",
-                            )
-                    return False
 
             await self._db.update_article_status(article_id, ArticleStatus.PUBLISHING)
 

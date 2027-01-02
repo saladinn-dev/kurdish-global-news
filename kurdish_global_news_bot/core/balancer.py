@@ -170,16 +170,27 @@ def can_admit_global_post(
     total_published_24h: Optional[int] = None,
     active_reservations: int = 0,
     batch_global_selected: int = 0,
+    *,
+    is_breaking: bool = False,
+    importance_score: float = 0.0,
 ) -> bool:
     """
     Enforce 90/10 Middle East vs Global geographic control:
       1. Batch cap: batch_global_selected < MAX_GLOBAL_POSTS_PER_BATCH (1)
-      2. Daily integer cap: (published_global_24h + active_reservations + batch_global_selected + 1) <= MAX_GLOBAL_POSTS_PER_DAY (25)
+      2. Daily integer cap: (published_global_24h + active_reservations + batch_global_selected + 1) <= MAX_GLOBAL_POSTS_PER_DAY (60)
+         (critical breaking global stories with `is_breaking=True` and `importance_score >= 9.0`
+          bypass the soft cap up to `MAX_GLOBAL_BREAKING_POSTS_PER_DAY`, default 120).
       3. Rolling 24h 90/10 ratio: 10 * projected_global <= projected_total
-         (enforced when total_published_24h is provided)
+         (enforced when total_published_24h is provided and not a critical breaking override)
     """
     max_batch_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_BATCH", 1))
-    max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25))
+    soft_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60))
+    is_critical_breaking = bool(is_breaking and float(importance_score or 0.0) >= 9.0)
+    max_daily_global = (
+        max(soft_daily_global, int(getattr(config, "MAX_GLOBAL_BREAKING_POSTS_PER_DAY", 120)))
+        if is_critical_breaking
+        else soft_daily_global
+    )
 
     if int(batch_global_selected) >= max_batch_global:
         return False
@@ -188,7 +199,7 @@ def can_admit_global_post(
     if projected_global > max_daily_global:
         return False
 
-    if total_published_24h is not None:
+    if total_published_24h is not None and not is_critical_breaking:
         projected_total = int(total_published_24h) + int(active_reservations) + int(batch_global_selected) + 1
         if 10 * projected_global > projected_total:
             return False
@@ -838,7 +849,7 @@ class QuotaBalancer:
                 bucket_counts={"telegram": 0, "search": 0},
                 middle_east_selected=0,
                 global_posts_last_24h=int(global_posts_last_24h or 0),
-                global_remaining_today=max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)) - int(global_posts_last_24h or 0)),
+                global_remaining_today=max(0, int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)) - int(global_posts_last_24h or 0)),
                 middle_east_ratio=1.0,
             )
 
@@ -851,7 +862,7 @@ class QuotaBalancer:
         ec_budget = max(0, self.compute_econ_cyber_budget(min(effective_limit, 8), recent_published=recent_published))
 
         # 90/10 Middle East vs Global geographic allowance
-        max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25))
+        max_daily_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60))
         max_batch_global = int(getattr(config, "MAX_GLOBAL_POSTS_PER_BATCH", 1))
         global_24h = int(global_posts_last_24h if global_posts_last_24h is not None else 0)
         in_flight_global = (

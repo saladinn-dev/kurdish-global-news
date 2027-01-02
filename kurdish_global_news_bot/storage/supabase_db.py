@@ -829,7 +829,7 @@ class SupabaseDatabase:
     async def get_published_counts_last_24h(self) -> tuple[int, int]:
         """
         Count published articles (global and total) in the rolling 24 hours.
-        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (25), 0 on error to protect 90/10 ratio.
+        Fail-closed to MAX_GLOBAL_POSTS_PER_DAY (60), 0 on error to protect 90/10 ratio.
         Paginates or fetches all published articles within cutoff without arbitrary limits.
         Excludes duplicates by canonical_url and strictly filters on status = 'PUBLISHED'
         and published_at (never discovered_at).
@@ -883,7 +883,7 @@ class SupabaseDatabase:
             return global_count, total_count
         except Exception as exc:
             logger.error("Supabase error counting published posts last 24h: %s; failing closed.", exc)
-            return int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)), 0
+            return int(getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)), 0
 
     async def get_global_posts_count_last_24h(self) -> int:
         """
@@ -1652,7 +1652,7 @@ class SupabaseDatabase:
         if RPC is not deployed or unreachable, ensuring Global admission is denied while regional news proceeds.
         """
         max_daily = int(
-            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)
+            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)
             if max_daily_global is None
             else max_daily_global
         )
@@ -1726,7 +1726,7 @@ class SupabaseDatabase:
             else lease_seconds
         )
         eff_max_daily = int(
-            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)
+            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)
             if max_daily_global is None
             else max_daily_global
         )
@@ -1799,7 +1799,7 @@ class SupabaseDatabase:
     ) -> dict[str, Any]:
         """Validate ownership, lease, and live 90/10 ratio via PostgreSQL RPC."""
         eff_max_daily = int(
-            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)
+            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)
             if max_daily_global is None
             else max_daily_global
         )
@@ -1837,7 +1837,7 @@ class SupabaseDatabase:
             else lease_seconds
         )
         eff_max_daily = int(
-            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 25)
+            getattr(config, "MAX_GLOBAL_POSTS_PER_DAY", 60)
             if max_daily_global is None
             else max_daily_global
         )

@@ -441,10 +441,19 @@ async def test_six_new_telegram_channels_unique_and_global_daily_cap_default_15(
     ):
         assert existing_url in by_norm_url
 
-    # Default 24h global cap is 25 (not clamped to 4) and remains configurable via env var
-    assert config.MAX_GLOBAL_POSTS_PER_DAY == 25
-    assert can_admit_global_post(published_global_24h=24, total_published_24h=260) is True
-    assert can_admit_global_post(published_global_24h=25, total_published_24h=300) is False
+    # Default 24h global cap is 60 and remains configurable via env var
+    assert config.MAX_GLOBAL_POSTS_PER_DAY == 60
+    assert can_admit_global_post(published_global_24h=59, total_published_24h=620) is True
+    assert can_admit_global_post(published_global_24h=60, total_published_24h=700) is False
+    assert (
+        can_admit_global_post(
+            published_global_24h=60,
+            total_published_24h=620,
+            is_breaking=True,
+            importance_score=9.0,
+        )
+        is True
+    )
 
     import os
     import subprocess
