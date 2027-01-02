@@ -1954,9 +1954,19 @@ class ImportanceRanker:
         semaphore: Optional[asyncio.Semaphore] = None,
         base_backoff: float = 1.5,
         cooldown_store: Optional[dict[str, float]] = None,
+        model_chain: Optional[list[str] | tuple[str, ...]] = None,
     ) -> None:
         self._min_relevance_score = (
             MIN_GLOBAL_RELEVANCE_SCORE if min_relevance_score is None else min_relevance_score
+        )
+        eff_chain = (
+            list(model_chain)
+            if model_chain is not None
+            else (
+                list(getattr(config, "GEMINI_RANKING_MODELS", ()))
+                if model is None
+                else None
+            )
         )
         self._gemini = GeminiClient(
             api_key=GEMINI_API_KEY if api_key is None else api_key,
@@ -1965,6 +1975,7 @@ class ImportanceRanker:
             semaphore=semaphore if semaphore is not None else asyncio.Semaphore(1),
             base_backoff=base_backoff,
             cooldown_store=cooldown_store,
+            model_chain=eff_chain,
         )
         self._exhausted_fallback_timestamps: list[float] = []
 

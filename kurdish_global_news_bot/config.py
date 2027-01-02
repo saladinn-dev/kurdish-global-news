@@ -283,6 +283,48 @@ GEMINI_MODEL: str = resolve_default_gemini_model(
     os.getenv("LLM_BASE_URL"),
     DEFAULT_GEMINI_MODEL,
 )
+
+
+def _load_model_chain(raw_env: str | None, default_chain: list[str]) -> list[str]:
+    """Parse comma-separated env model chain preserving order and deduplicating cleanly."""
+    source = raw_env.split(",") if (raw_env and raw_env.strip()) else default_chain
+    chain: list[str] = []
+    seen: set[str] = set()
+    for item in source:
+        model = str(item or "").strip()
+        if not model:
+            continue
+        norm = model.lower()
+        if norm not in seen:
+            chain.append(model)
+            seen.add(norm)
+    return chain or list(default_chain)
+
+
+_DEFAULT_GEMINI_RANKING_MODELS: list[str] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemma-4-26b-a4b-it",
+    "gemma-3-27b-it",
+]
+_DEFAULT_GEMINI_TRANSLATION_MODELS: list[str] = [
+    "gemini-3.5-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+    "gemma-3-27b-it",
+]
+
+GEMINI_RANKING_MODELS: list[str] = _load_model_chain(
+    os.getenv("GEMINI_RANKING_MODELS"),
+    _DEFAULT_GEMINI_RANKING_MODELS,
+)
+GEMINI_TRANSLATION_MODELS: list[str] = _load_model_chain(
+    os.getenv("GEMINI_TRANSLATION_MODELS"),
+    _DEFAULT_GEMINI_TRANSLATION_MODELS,
+)
+GEMINI_UNAVAILABLE_MODEL_TTL_SECONDS: float = max(
+    60.0, _float(os.getenv("GEMINI_UNAVAILABLE_MODEL_TTL_SECONDS"), 3600.0)
+)
 MAX_GEMINI_CANDIDATES_PER_CYCLE: int = _int(os.getenv("MAX_GEMINI_CANDIDATES_PER_CYCLE"), 12)
 GEMINI_RANK_BATCH_SIZE: int = max(1, min(15, _int(os.getenv("GEMINI_RANK_BATCH_SIZE"), 12)))
 GEMINI_KEY_COOLDOWN_SECONDS: float = _float(os.getenv("GEMINI_KEY_COOLDOWN_SECONDS"), 60.0)

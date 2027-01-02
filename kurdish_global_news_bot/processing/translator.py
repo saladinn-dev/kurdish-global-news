@@ -1120,7 +1120,17 @@ class GeminiTranslationProvider(TranslationProvider):
         timeout_seconds: Optional[float] = None,
         glossary: Optional[SoraniGlossary] = None,
         max_validation_retries: Optional[int] = None,
+        model_chain: Optional[list[str] | tuple[str, ...]] = None,
     ) -> None:
+        eff_chain = (
+            list(model_chain)
+            if model_chain is not None
+            else (
+                list(getattr(config, "GEMINI_TRANSLATION_MODELS", ()))
+                if model is None
+                else None
+            )
+        )
         self._client = GeminiClient(
             api_key=GEMINI_API_KEY if api_key is None else api_key,
             model=GEMINI_MODEL if model is None else model,
@@ -1129,6 +1139,7 @@ class GeminiTranslationProvider(TranslationProvider):
             base_backoff=base_backoff,
             cooldown_store=cooldown_store,
             timeout_seconds=timeout_seconds,
+            model_chain=eff_chain,
         )
         self._glossary: SoraniGlossary = glossary if glossary is not None else get_default_glossary()
         self._max_validation_retries: int = max(
@@ -2502,6 +2513,13 @@ class TranslationEngine:
             )
         )
 
+        use_explicit_gemini_model = (gemini_model is not None) or (not use_openai_primary and llm_model is not None)
+        gemini_model_chain = (
+            None
+            if use_explicit_gemini_model
+            else list(getattr(config, "GEMINI_TRANSLATION_MODELS", ()))
+        )
+
         self._gemini_provider = GeminiTranslationProvider(
             api_key=resolved_gemini_key,
             model=resolved_gemini_model,
@@ -2511,6 +2529,7 @@ class TranslationEngine:
             timeout_seconds=eff_timeout if llm_timeout_seconds is not None else None,
             glossary=self._glossary,
             max_validation_retries=eff_retries,
+            model_chain=gemini_model_chain,
         )
         self._openai_provider: Optional[OpenAICompatibleTranslationProvider] = (
             OpenAICompatibleTranslationProvider(
