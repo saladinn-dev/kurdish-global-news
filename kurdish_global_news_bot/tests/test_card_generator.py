@@ -475,6 +475,90 @@ class TestNewsCardGenerator:
         )
         assert generator._resolve_article_flag_path(kurdistan_art).name == "kurdistan.png"
 
+    def test_iran_kurdistan_province_disambiguated_to_iran_not_krg(self):
+        from processing.content_formatter import ContentFormatter, extract_article_country_flags
+
+        generator = NewsCardGenerator()
+        formatter = ContentFormatter()
+
+        # 1. Exact Sorani live post (msg_id=5143): Iran's Kurdistan Province (Dehgolan & Qorveh)
+        sorani_ir_kurd = Article(
+            translated_title="جێگری سیاسی و ئەمنیی پارێزگاری کوردستان ڕایگەیاند",
+            translated_summary="لە شاری دیولان و شاری قوروە ڕێوشوێنی ئەمنی توندتر کراوە.",
+            category="kurdistan",
+        )
+        assert extract_article_country_flags(sorani_ir_kurd) == "🇮🇷"
+        assert generator._resolve_article_flag_emoji(sorani_ir_kurd) == "🇮🇷"
+        assert generator._resolve_article_flag_path(sorani_ir_kurd).name == "iran.png"
+        sorani_caption = formatter.format_caption(sorani_ir_kurd)
+        assert "🇮🇷" in sorani_caption
+        assert "☀️" not in sorani_caption
+
+        # 2. Exact Persian original live post (msg_id=5143)
+        persian_ir_kurd = Article(
+            original_title="معاون سیاسی استانداری کردستان در گفتگو با خبرنگاران",
+            original_summary="وضعیت در دهگلان و قروه به صورت کامل در حال بررسی است.",
+            translated_title="جێگری سیاسی و ئەمنیی پارێزگاری کوردستان ڕایگەیاند",
+            translated_summary="دۆخەکە لە شاری دیولان و شاری قوروە لە ژێر چاودێریدایە.",
+            category="kurdistan",
+        )
+        assert detect_country_flag_filename("معاون سیاسی استانداری کردستان... دهگلان... قروه") == "iran.png"
+        assert extract_article_country_flags(persian_ir_kurd) == "🇮🇷"
+        assert generator._resolve_article_flag_emoji(persian_ir_kurd) == "🇮🇷"
+        assert generator._resolve_article_flag_path(persian_ir_kurd).name == "iran.png"
+        persian_only = Article(
+            original_title="معاون سیاسی استانداری کردستان",
+            original_summary="گزارش از دهگلان و قروه.",
+            category="kurdistan",
+        )
+        assert extract_article_country_flags(persian_only) == "🇮🇷"
+        assert generator._resolve_article_flag_emoji(persian_only) == "🇮🇷"
+
+        # 3. Bare Kurdistan headline with Dehgolan/Qorveh only in body -> both caption & card agree on Iran
+        bare_head_ir_body = Article(
+            translated_title="ڕێوشوێنی نوێ لە کوردستان ڕاگەیەندرا",
+            translated_summary="بەرپرسان لە دیولان و قوروە زانیارییان بڵاوکردەوە.",
+        )
+        assert extract_article_country_flags(bare_head_ir_body) == "🇮🇷"
+        assert generator._resolve_article_flag_emoji(bare_head_ir_body) == "🇮🇷"
+
+        # 4. Bare Kurdistan with Iranian news sources (IRNA, Fars, Mehr, Tasnim, KhabarFouri, Iran International)
+        for src in ("IRNA_1313", "Fars News", "Mehrnews", "Tasnim", "KhabarFouri", "Iran International"):
+            src_art = Article(
+                translated_title="بەرپرسێکی کوردستان هۆشداریی دا",
+                translated_summary="وردەکاریی زیاتر بڵاوکرایەوە.",
+                source_name=src,
+            )
+            assert extract_article_country_flags(src_art) == "🇮🇷", f"Failed for source {src}"
+            assert generator._resolve_article_flag_emoji(src_art) == "🇮🇷", f"Failed for source {src}"
+            assert generator._resolve_article_flag_path(src_art).name == "iran.png", f"Failed for source {src}"
+
+        # 5. Standalone Rojhelat / Iranian Kurdish cities resolve to Iran
+        for text in (
+            "تەقینەوە لە ڕۆژهەڵاتی کوردستان ڕوویدا",
+            "خۆپیشاندان لە سنە و مەریوان و سەقز",
+            "دۆخی ئەمنی لە بانە و بیجاڕ و کامیاران و سەوڵاوا و دیواندەرە",
+            "هێرش لە کرماشان و ئیلام و مەهاباد و ورمێ",
+            "گرژی لە بۆکان و پیرانشار و سەردەشت و شنۆ و نەغەدە",
+            "گزارش از سنندج، مریوان، سقز، بانه، کرمانشاه و مهاباد",
+        ):
+            assert detect_country_flag_filename(text) == "iran.png", f"Failed for text: {text}"
+
+        # 6. Explicit KRG (Erbil / Kurdistan Region of Iraq) STILL resolves to KRG (☀️ / kurdistan.png),
+        #    even when reported by an Iranian news source
+        krg_art = Article(
+            translated_title="هێرشی درۆنی بۆ سەر هەولێر لە هەرێمی کوردستان",
+            translated_summary="هێزەکانی ئاسایش لە هەرێمی کوردستان دەستیان بە لێکۆڵینەوە کرد.",
+            category="kurdistan",
+            source_name="IRNA_1313",
+        )
+        assert extract_article_country_flags(krg_art) == "☀️"
+        assert generator._resolve_article_flag_emoji(krg_art) == "☀️"
+        assert generator._resolve_article_flag_path(krg_art).name == "kurdistan.png"
+        krg_caption = formatter.format_caption(krg_art)
+        assert "☀️" in krg_caption
+        assert "🇮🇷" not in krg_caption
+
     def test_workflow_dispatch_only_and_limit_5(self):
         workflow_path = ASSETS_DIR.parent.parent / ".github" / "workflows" / "news_bot.yml"
         workflow_text = workflow_path.read_text(encoding="utf-8")

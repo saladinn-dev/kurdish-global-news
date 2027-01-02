@@ -2193,15 +2193,136 @@ _IRANIAN_AZERBAIJAN_PROVINCE_RE = re.compile(
     r")"
 )
 
+# Disambiguation: Iran's Kurdistan Province (Rojhelat / استان کردستان) vs. Kurdistan Region of Iraq (KRG)
+_KRG_EXPLICIT_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:kurdistan\s+region(?:al\s+government)?|iraqi\s+kurdistan|krg|south(?:ern)?\s+kurdistan|bashur)\b|"
+    r"\b(?:erbil|hewler|sulaymaniyah|slemani|suli|duhok|dohuk|halabja|zakho|zaxo|peshmerga)\b|"
+    rf"{_BOUNDARY_LEFT}(?:لە|بە|بۆ|[وبل])?(?:"
+    r"هەر[ێی]می[\s\u200c]+[کك]وردستان|"
+    r"حکوو?مەتی[\s\u200c]+هەر[ێی]م(?:ی[\s\u200c]+[کك]وردستان)?|"
+    r"پەرلەمانی[\s\u200c]+هەر[ێی]م|سەرۆکی[\s\u200c]+هەر[ێی]م|"
+    r"باشوو?ری[\s\u200c]+[کك]وردستان|[کك]وردستانی[\s\u200c]+باشوو?ر|"
+    r"[إا]قل[یي]م[\s\u200c]+[کك]ردستان|حکوم[ةهە][\s\u200c]+(?:ال[إا]قل[یي]م|[إا]قل[یي]م[\s\u200c]+[کك]ردستان)|"
+    r"هەول[ێی]ر|سل[ێی]مانی|سلیمانی|دهۆ[کك]|دهو[کك]|هە[ڵل]ەبج[ەه]|زاخۆ|زاخو|پ[ێی]شمەرگ[ەه]|"
+    r"[أا]رب[یي]ل|السلیمانی[ةهە]|حلبج[ةهە]|(?:ال)?ب[یي]شمرک[ةهە]"
+    rf"){_RTL_TERM_RIGHT}"
+    r")"
+)
+
+_IRAN_KURDISTAN_PROVINCE_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:kurdistan\s+province|iranian\s+kurdistan|east(?:ern)?\s+kurdistan|rojhelat|"
+    r"sanandaj|dehgolan|qorveh|marivan|saqqez|baneh|bijar|kamyaran|sarvabad|divandarreh|"
+    r"kermanshah|ilam|mahabad|urmia|bukan|piranshahr|sardasht|oshnavieh|naqadeh)\b|"
+    rf"{_BOUNDARY_LEFT}(?:لە|بە|بۆ|[وبل])?(?:"
+    r"استان[\s\u200c]+[کك]و?ردستان|"
+    r"استاندار[یي]?[\s\u200c]+[کك]و?ردستان|"
+    r"پار[ێیي]زگا(?:[یي]|ر[یي])?[\s\u200c]+[کك]و?ردستان|"
+    r"[ڕر]ۆژهە[ڵل]اتی[\s\u200c]+[کك]وردستان|[کك]وردستانی[\s\u200c]+[ڕر]ۆژهە[ڵل]ات|"
+    r"سنندج|سن[ەه]|دهگلان|د[ێی]ولان|قرو[ەه]|قورو[ەه]|"
+    r"مر[یي]وان|مەر[یي]وان|سقز|سەقز|بان[ەه]|"
+    r"ب[یي]جا[ڕر]|کام[یي]اران|سرو[آا]باد|سەو[ڵل]اوا|"
+    r"د[یي]واندر[ەه]|د[یي]واندەر[ەه]|کرمانشا[ەه]?|کرماشان|"
+    r"ایلام|[ئإ]یلام|مهاباد|مەهاباد|"
+    r"اروم[یي][ەه]|[أا]روم[یي][ةهە]|اورم[یي][ةهە]|ورمێ|ئورم[یي][ەه]|"
+    r"بوکان|بۆکان|پ[یي]رانشهر|پ[یي]رانشار|سردشت|سەردەشت|"
+    r"شنو|شنۆ|اشنو[یي][ەه]|نقد[ەه]|نەغەد[ەه]"
+    rf"){_RTL_TERM_RIGHT}"
+    r")"
+)
+
+_IRANIAN_NEWS_SOURCE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?<![A-Za-z0-9])(?:irna|fars(?:news|na)?|mehr(?:news)?|tasnim(?:news)?|khabar[\s_]*fouri|iran[\s_]*int(?:ernationa)?l(?:tv)?)(?![A-Za-z0-9])|"
+    r"irna\.ir|farsnews\.|mehrnews\.|tasnimnews\.|iranintl\.|"
+    r"ئیرنا|إيرنا|خبرفوری|تسنیم|تەسنیم|مێهر|فارس\s*نیوز"
+    r")"
+)
+
+_BARE_KURDISTAN_TO_IRAN_RE = re.compile(
+    r"(?i)"
+    r"(?<!باکووری\s)(?<!باکوری\s)(?<!ڕۆژئاوای\s)(?<!رۆژئاوای\s)"
+    r"(?<!باشووری\s)(?<!باشوری\s)(?<!هەرێمی\s)(?<!هەریمی\s)"
+    r"(?<!إقليم\s)(?<!اقليم\s)(?<!شمال\s)(?<!جنوب\s)(?<!غرب\s)"
+    rf"{_BOUNDARY_LEFT}(?:لە|بە|بۆ|[وبل])?"
+    r"(?:[کك]و?ردستان|Kurdistan)"
+    r"(?!\s+(?:باکوو?ر|[ڕر]ۆژئاوا|باشوو?ر|سوو?ریا|سوری[اة]|تورکیا|تركيا|Region|Regional))"
+    rf"{_RTL_TERM_RIGHT}"
+)
+
+
+def _normalize_kurd_disambig_text(text: str) -> str:
+    """Normalize Arabic/Persian/Kurdish character variants for Kurdistan vs. Iran disambiguation checks."""
+    if not text:
+        return ""
+    return (
+        text.replace("\u0640", "")
+        .replace("\u200c", " ")
+        .replace("ي", "ی")
+        .replace("ى", "ی")
+        .replace("ك", "ک")
+        .replace("ة", "ە")
+    )
+
+
+def _has_explicit_krg_indicator(text: str) -> bool:
+    cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
+    if not cleaned.strip():
+        return False
+    return bool(_KRG_EXPLICIT_RE.search(_normalize_kurd_disambig_text(cleaned)))
+
+
+def _has_iran_kurdistan_province_indicator(text: str) -> bool:
+    cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
+    if not cleaned.strip():
+        return False
+    return bool(_IRAN_KURDISTAN_PROVINCE_RE.search(_normalize_kurd_disambig_text(cleaned)))
+
+
+def is_iran_kurdistan_context(
+    text: str,
+    *,
+    source_name: str = "",
+    original_url: str = "",
+    canonical_url: str = "",
+) -> bool:
+    """
+    Return True when `text` / source metadata belongs to Iran's Kurdistan Province (Rojhelat)
+    rather than the Kurdistan Region of Iraq (KRG):
+    - Always False when explicit KRG indicators (هەرێمی کوردستان, إقليم كردستان, Kurdistan Region,
+      KRG, حکومەتی هەرێم, هەولێر, سلێمانی, دهۆک, هەڵەبجە, زاخۆ, پێشمەرگە, etc.) are present.
+    - True when Iran Kurdistan Province / Rojhelat indicators (استان کردستان, استانداری کردستان,
+      پارێزگای/پارێزگاری کوردستان, ڕۆژهەڵاتی کوردستان, سنندج/سنە, دهگلان/دیولان, قروه/قوروە, etc.)
+      or Iranian news sources (IRNA, Fars, Mehr, Tasnim, KhabarFouri, Iran International) are present.
+    """
+    if _has_explicit_krg_indicator(text):
+        return False
+    if _has_iran_kurdistan_province_indicator(text):
+        return True
+    source_blob = f"{source_name or ''} {original_url or ''} {canonical_url or ''}".strip()
+    if source_blob and _IRANIAN_NEWS_SOURCE_RE.search(source_blob):
+        return True
+    return False
+
 
 @lru_cache(maxsize=1024)
-def _extract_flags_from_text_cached(text: str, max_flags: int = 3) -> tuple[str, ...]:
+def _extract_flags_from_text_cached(
+    text: str,
+    max_flags: int = 3,
+    iran_kurdistan: Optional[bool] = None,
+) -> tuple[str, ...]:
     """Cached core flag extractor returning an immutable tuple of ordered flag emojis."""
     cleaned = _FLAG_OUTLET_DATELINE_STRIP_RE.sub(" ", text)
     cleaned = _KATAIB_HEZBOLLAH_NORMALIZE_RE.sub("Iraq", cleaned)
     cleaned = _IRANIAN_AZERBAIJAN_PROVINCE_RE.sub("ئێران", cleaned)
     if not cleaned.strip():
         return ()
+
+    is_ir_kurd = is_iran_kurdistan_context(cleaned) if iran_kurdistan is None else bool(iran_kurdistan)
+    if is_ir_kurd:
+        cleaned = _IRAN_KURDISTAN_PROVINCE_RE.sub("ئێران", cleaned)
+        cleaned = _BARE_KURDISTAN_TO_IRAN_RE.sub("ئێران", cleaned)
 
     raw_hits: list[tuple[int, int, str]] = []
     for flag, pat in _COMPILED_FLAG_EMOJI_MATCHERS:
@@ -2227,11 +2348,16 @@ def _extract_flags_from_text_cached(text: str, max_flags: int = 3) -> tuple[str,
     return tuple(flags)
 
 
-def _extract_flags_from_text(text: str, max_flags: int = 3) -> list[str]:
+def _extract_flags_from_text(
+    text: str,
+    max_flags: int = 3,
+    *,
+    iran_kurdistan: Optional[bool] = None,
+) -> list[str]:
     """Return up to `max_flags` unique flag emojis ordered strictly by appearance in `text`."""
     if not text:
         return []
-    return list(_extract_flags_from_text_cached(text, max_flags))
+    return list(_extract_flags_from_text_cached(text, max_flags, iran_kurdistan))
 
 
 def extract_country_flags(
@@ -2239,6 +2365,8 @@ def extract_country_flags(
     body: str = "",
     *,
     max_flags: Optional[int] = None,
+    source_name: str = "",
+    original_url: str = "",
 ) -> str:
     """
     Extract up to `max_flags` (default 3) unique country/bloc flag emojis ordered by
@@ -2246,14 +2374,115 @@ def extract_country_flags(
     in `headline`. Returns an empty string when no country/region is detected.
     """
     cap = int(getattr(config, "TELEGRAM_MAX_HEADLINE_FLAGS", 3)) if max_flags is None else max(1, int(max_flags))
-    headline_flags = _extract_flags_from_text(headline, max_flags=cap)
+    ir_kurd = is_iran_kurdistan_context(
+        f"{headline or ''} {body or ''}",
+        source_name=source_name,
+        original_url=original_url,
+    )
+    headline_flags = _extract_flags_from_text(headline, max_flags=cap, iran_kurdistan=ir_kurd)
     if headline_flags:
         return "".join(headline_flags)
     if body:
-        body_flags = _extract_flags_from_text(body, max_flags=cap)
+        body_flags = _extract_flags_from_text(body, max_flags=cap, iran_kurdistan=ir_kurd)
         if body_flags:
             return "".join(body_flags)
     return ""
+
+
+def resolve_article_flag_list(
+    article: Article,
+    *,
+    clean_title: str = "",
+    clean_summary: str = "",
+    max_flags: Optional[int] = None,
+    promote_kurdistan_over_iraq: bool = False,
+) -> list[str]:
+    """
+    Shared single source of truth for article country/region flags used by BOTH
+    Telegram captions (`extract_article_country_flags`) and branded news cards
+    (`NewsCardGenerator._resolve_article_flag_emoji`):
+      1. Disambiguates Iran's Kurdistan Province / Rojhelat (and Iranian news sources
+         without explicit KRG indicators) to `🇮🇷` instead of `☀️`.
+      2. Places countries detected in the headline strictly first (after entity grounding),
+         topping up from (or falling back to) body text.
+      3. Blocks `☀️` when the article targets a foreign country without Kurdistan or
+         resolves to Iran's Kurdistan Province.
+      4. When `promote_kurdistan_over_iraq=True` (used for single-flag card badges),
+         promotes `☀️` over `🇮🇶` within the winning tier when KRG is allowed.
+    """
+    cap = int(getattr(config, "TELEGRAM_MAX_HEADLINE_FLAGS", 3)) if max_flags is None else max(1, int(max_flags))
+
+    verified_clean_title = clean_title or (getattr(article, "translated_title", "") or "")
+    summary_text = clean_summary if clean_summary else (getattr(article, "translated_summary", "") or "")
+    orig_title = getattr(article, "original_title", "") or ""
+    orig_summary = getattr(article, "original_summary", "") or ""
+    orig_blob = f"{orig_title} {orig_summary}".strip()
+    if verified_clean_title and orig_blob:
+        from processing.sorani_linter import strip_hallucinated_headline_countries
+
+        verified_clean_title, _ = strip_hallucinated_headline_countries(
+            verified_clean_title,
+            source_text=orig_blob,
+            translated_summary=summary_text,
+        )
+
+    full_context = " ".join(
+        part for part in (verified_clean_title, orig_title, summary_text, orig_summary) if part
+    )
+    ir_kurd = is_iran_kurdistan_context(
+        full_context,
+        source_name=getattr(article, "source_name", "") or "",
+        original_url=getattr(article, "original_url", "") or "",
+        canonical_url=getattr(article, "canonical_url", "") or "",
+    )
+
+    allow_kurdistan_flag = not ir_kurd
+    if allow_kurdistan_flag:
+        try:
+            from core.importance_ranker import _is_foreign_headline_without_kurdistan
+
+            if _is_foreign_headline_without_kurdistan(article):
+                allow_kurdistan_flag = False
+        except Exception:
+            pass
+
+    def _scan_candidates(candidates: tuple[str, ...]) -> list[str]:
+        tier_flags: list[str] = []
+        for cand in candidates:
+            if not cand:
+                continue
+            for flag in _extract_flags_from_text(cand, max_flags=max(cap + 2, 12), iran_kurdistan=ir_kurd):
+                if flag == "☀️" and not allow_kurdistan_flag:
+                    continue
+                if flag not in tier_flags:
+                    tier_flags.append(flag)
+                    if promote_kurdistan_over_iraq:
+                        continue
+                    if len(tier_flags) >= cap:
+                        return tier_flags
+        return tier_flags
+
+    headline_flags = _scan_candidates((verified_clean_title, orig_title))
+    if promote_kurdistan_over_iraq:
+        if headline_flags:
+            if headline_flags[0] == "🇮🇶" and "☀️" in headline_flags and allow_kurdistan_flag:
+                return ["☀️"] + [f for f in headline_flags if f != "☀️"][: cap - 1]
+            return headline_flags[:cap]
+        body_flags = _scan_candidates((summary_text, orig_summary))
+        if body_flags:
+            if body_flags[0] == "🇮🇶" and "☀️" in body_flags and allow_kurdistan_flag:
+                return ["☀️"] + [f for f in body_flags if f != "☀️"][: cap - 1]
+            return body_flags[:cap]
+        return []
+
+    collected = list(headline_flags[:cap])
+    if len(collected) < cap:
+        for flag in _scan_candidates((summary_text, orig_summary)):
+            if flag not in collected:
+                collected.append(flag)
+                if len(collected) >= cap:
+                    break
+    return collected[:cap]
 
 
 def extract_article_country_flags(
@@ -2264,56 +2493,18 @@ def extract_article_country_flags(
     max_flags: Optional[int] = None,
 ) -> str:
     """
-    Extract up to `max_flags` unique country/region flag emojis for an Article:
-      1. ALWAYS place countries detected in the headline first (`clean_title`, then `original_title`).
-      2. If fewer than `max_flags` countries appear in the headline, top up with additional unique
-         countries mentioned in the body (`clean_summary`, then `original_summary`), preserving
-         strict headline-first ordering.
-      3. Never emit `☀️` when the article fails `is_genuine_kurdistan_event` and targets a foreign country.
+    Extract up to `max_flags` unique country/region flag emojis for an Article using
+    the shared `resolve_article_flag_list()` disambiguation helper.
     """
-    cap = int(getattr(config, "TELEGRAM_MAX_HEADLINE_FLAGS", 3)) if max_flags is None else max(1, int(max_flags))
-    allow_kurdistan_flag = True
-    try:
-        from core.importance_ranker import _is_foreign_headline_without_kurdistan
-
-        if _is_foreign_headline_without_kurdistan(article):
-            allow_kurdistan_flag = False
-    except Exception:
-        pass
-
-    collected: list[str] = []
-
-    def _append_from(text: str) -> None:
-        if not text or len(collected) >= cap:
-            return
-        for flag in _extract_flags_from_text(text, max_flags=cap + 2):
-            if flag == "☀️" and not allow_kurdistan_flag:
-                continue
-            if flag not in collected:
-                collected.append(flag)
-                if len(collected) >= cap:
-                    break
-
-    # 1. Headline candidates strictly first (translated headline after entity grounding, then original headline)
-    verified_clean_title = clean_title
-    orig_blob = f"{getattr(article, 'original_title', '') or ''} {getattr(article, 'original_summary', '') or ''}".strip()
-    if verified_clean_title and orig_blob:
-        from processing.sorani_linter import strip_hallucinated_headline_countries
-
-        verified_clean_title, _ = strip_hallucinated_headline_countries(
-            verified_clean_title,
-            source_text=orig_blob,
-            translated_summary=clean_summary,
+    return "".join(
+        resolve_article_flag_list(
+            article,
+            clean_title=clean_title,
+            clean_summary=clean_summary,
+            max_flags=max_flags,
+            promote_kurdistan_over_iraq=False,
         )
-    for candidate_headline in (verified_clean_title, getattr(article, "original_title", "") or ""):
-        _append_from(candidate_headline)
-
-    # 2. Top up remaining slots (or fall back if headline had none) from body
-    if len(collected) < cap:
-        for candidate_body in (clean_summary, getattr(article, "original_summary", "") or ""):
-            _append_from(candidate_body)
-
-    return "".join(collected[:cap])
+    )
 _DUPLICATE_PUNCT_RE = re.compile(r"[.!؟?،,؛;:\"'«»“”‘’()\[\]{}\-–—_|/\\]+")
 _ALL_DIGITS_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _SAFE_SENTENCE_SPLIT_RE = re.compile(

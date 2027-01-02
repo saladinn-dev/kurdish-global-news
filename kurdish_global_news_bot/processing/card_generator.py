@@ -31,6 +31,8 @@ from processing.content_formatter import (
     FLAG_EMOJI_TO_FILENAME,
     FILENAME_TO_FLAG_EMOJI,
     _extract_flags_from_text,
+    is_iran_kurdistan_context,
+    resolve_article_flag_list,
     resolve_category_display,
 )
 from core.importance_ranker import normalize_category
@@ -129,21 +131,34 @@ def _strip_outlet_datelines(text: str) -> str:
     return _OUTLET_DATELINE_STRIP_RE.sub(" ", text or "")
 
 
-def detect_country_flag_emoji(text: str) -> Optional[str]:
+def detect_country_flag_emoji(
+    text: str,
+    *,
+    source_name: str = "",
+    original_url: str = "",
+    context_text: str = "",
+) -> Optional[str]:
     """
     Detect the primary country/region flag emoji from `text` using the unified
     ~149-country world flag dictionary (`processing.content_formatter`).
+    Disambiguates Iran's Kurdistan Province (Rojhelat) and Iranian news sources
+    without explicit KRG indicators to `🇮🇷` instead of `☀️`.
     Selects the FIRST country appearing in `text` (promoting Kurdistan over Iraq
-    when both appear in the same headline).
+    when both appear in the same headline and KRG is allowed).
     """
     cleaned = _strip_outlet_datelines(text)
     if not cleaned.strip():
         return None
-    flags = _extract_flags_from_text(cleaned, max_flags=12)
+    ir_kurd = is_iran_kurdistan_context(
+        context_text or cleaned,
+        source_name=source_name,
+        original_url=original_url,
+    )
+    flags = _extract_flags_from_text(cleaned, max_flags=12, iran_kurdistan=ir_kurd)
     if not flags:
         return None
     winner = flags[0]
-    if winner == "🇮🇶" and "☀️" in flags:
+    if winner == "🇮🇶" and "☀️" in flags and not ir_kurd:
         winner = "☀️"
     return winner
 
@@ -653,58 +668,18 @@ class NewsCardGenerator:
 
     def _resolve_article_flag_emoji(self, article: Article) -> Optional[str]:
         """
-        Resolve the primary country flag emoji for the branded photo card:
-          1. ALWAYS select the FIRST country detected in the headline (`translated_title`,
-             then `original_title`) — never overridden by countries in the body.
-          2. Fall back to the body (`translated_summary`, then `original_summary`) ONLY when
-             neither headline mentions any country (stripping outlet datelines and blocking
-             Kurdistan false positives on foreign articles).
+        Resolve the primary country flag emoji for the branded photo card using the
+        exact same shared `resolve_article_flag_list()` disambiguation logic used by
+        Telegram captions so the caption emoji and card flag overlay never disagree.
         """
-        # 1. Strict headline-first priority (after stripping any hallucinated country absent from source & summary)
-        verified_tr_title = article.translated_title or ""
-        orig_blob = f"{article.original_title or ''} {article.original_summary or ''}".strip()
-        if verified_tr_title and orig_blob:
-            from processing.sorani_linter import strip_hallucinated_headline_countries
-
-            verified_tr_title, _ = strip_hallucinated_headline_countries(
-                verified_tr_title,
-                source_text=orig_blob,
-                translated_summary=article.translated_summary or "",
-            )
-        for headline_cand in (
-            verified_tr_title,
-            article.original_title or "",
-        ):
-            emoji = detect_country_flag_emoji(headline_cand)
-            if emoji is not None:
-                return emoji
-
-        # 2. Body fallback ONLY when headline has no country
-        allow_kurdistan_flag = True
-        try:
-            from core.importance_ranker import _is_foreign_headline_without_kurdistan
-
-            if _is_foreign_headline_without_kurdistan(article):
-                allow_kurdistan_flag = False
-        except Exception:
-            pass
-
-        for body_cand in (
-            article.translated_summary or "",
-            article.original_summary or "",
-        ):
-            cleaned = _strip_outlet_datelines(body_cand)
-            if not cleaned.strip():
-                continue
-            flags = _extract_flags_from_text(cleaned, max_flags=6)
-            if not allow_kurdistan_flag:
-                flags = [f for f in flags if f != "☀️"]
-            if flags:
-                winner = flags[0]
-                if winner == "🇮🇶" and "☀️" in flags and allow_kurdistan_flag:
-                    winner = "☀️"
-                return winner
-        return None
+        flags = resolve_article_flag_list(
+            article,
+            clean_title=article.translated_title or "",
+            clean_summary=article.translated_summary or "",
+            max_flags=6,
+            promote_kurdistan_over_iraq=True,
+        )
+        return flags[0] if flags else None
 
     def _resolve_article_flag_path(self, article: Article) -> Optional[Path]:
         """Resolve local PNG flag icon using strict headline-first (body fallback only if headline has no country)."""
